@@ -26,3 +26,5 @@ mkdir Payload
 cp -R "$APP_PATH" Payload/
 ditto -c -k --sequesterRsrc --keepParent Payload TapTipFree-unsigned.ipa
 ls -lh TapTipFree-unsigned.ipa
+
+# Retry cloud build
