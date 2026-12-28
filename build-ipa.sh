@@ -28,3 +28,4 @@ ditto -c -k --sequesterRsrc --keepParent Payload TapTipFree-unsigned.ipa
 ls -lh TapTipFree-unsigned.ipa
 
 # Retry cloud build
+# Retry cloud build again
