@@ -132,6 +132,7 @@ final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRec
             return
         }
         saveSettings()
+        editingPoints = false
         clicks = 0
         running = true
         status = "正在连点。"
@@ -365,7 +366,7 @@ struct SessionPanel: View {
     var onExpand: () -> Void
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 2) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(session.running ? Color.green : Color.gray.opacity(0.5))
@@ -406,7 +407,7 @@ struct SessionPanel: View {
                         .foregroundStyle(.secondary)
                 } else {
                     BrowserView(session: session)
-                    PointMarkers(points: session.points, markerSize: 22)
+                    if session.editingPoints { PointMarkers(points: session.points, markerSize: 16) }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -414,21 +415,9 @@ struct SessionPanel: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(Color.secondary.opacity(0.35), lineWidth: 1)
             )
-
-            HStack {
-                Text("\(session.mode) · \(String(format: "%.2fs", session.interval)) · \(session.points.count) 点")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                Text(session.running ? "运行中" : "已停止")
-                    .font(.caption2)
-                    .foregroundStyle(session.running ? .green : .secondary)
-            }
         }
-        .padding(6)
-        .background(Color.secondary.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(2)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -437,6 +426,7 @@ struct SessionPanel: View {
 struct SessionEditor: View {
     @ObservedObject var session: ClickSession
     var onClose: () -> Void
+    @State private var showSettings = true
 
     var body: some View {
         VStack(spacing: 10) {
@@ -447,6 +437,8 @@ struct SessionEditor: View {
                     .fill(session.running ? Color.green : Color.gray.opacity(0.5))
                     .frame(width: 9, height: 9)
                 Spacer()
+                Button(showSettings ? "隐藏设置" : "显示设置") { showSettings.toggle() }
+                    .buttonStyle(.bordered)
                 Button("返回四宫格") { onClose() }
                     .buttonStyle(.bordered)
             }
@@ -482,18 +474,13 @@ struct SessionEditor: View {
 
             ZStack(alignment: .topLeading) {
                 BrowserView(session: session)
-                PointMarkers(points: session.points)
+                if session.editingPoints {
+                    PointMarkers(points: session.points, markerSize: 24)
+                }
 
-                Text(session.editingPoints ? "点击网页添加点位 · 已设 \(session.points.count) 个" : "网页操作模式 · 点位不会被修改")
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
-                    .padding(8)
-                    .allowsHitTesting(false)
             }
 
+            if showSettings {
             Form {
                 Picker("点击模式", selection: $session.mode) {
                     ForEach(session.modes, id: \.self) { Text($0) }
@@ -562,6 +549,7 @@ struct SessionEditor: View {
                 }
             }
             .frame(height: 340)
+            }
         }
         .padding(.vertical, 8)
         .background(Color(.systemBackground))
@@ -600,7 +588,7 @@ struct ContentView: View {
                     .padding(.horizontal)
 
                     GeometryReader { geometry in
-                        let spacing: CGFloat = 8
+                        let spacing: CGFloat = 4
                         let cellWidth = (geometry.size.width - spacing) / 2
                         let cellHeight = (geometry.size.height - spacing) / 2
                         LazyVGrid(
@@ -620,7 +608,7 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 4)
                 }
 
                 if let expandedID,
