@@ -1,179 +1,83 @@
 import SwiftUI
 import WebKit
 
-struct ContentView: View {
-    @State private var address = "https://example.com"
-    @State private var interval = 1.0
-    @State private var maxClicks = 0
-    @State private var mode = "循环"
-    @State private var running = false
-    @State private var clicks = 0
-    @State private var points: [CGPoint] = [CGPoint(x: 0.5, y: 0.5)]
-    @State private var editingPoints = true
-    @State private var status = "打开网页后，点击页面添加连点位置。"
-    @State private var webView: WKWebView?
+// MARK: - Independent click session (one webpage + one task)
 
-    private let modes = ["单点", "循环", "随机", "同时"]
+final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRecognizerDelegate, WKScriptMessageHandler {
+    let id: Int
+    let webView: WKWebView
 
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    TextField("输入网页地址", text: $address)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { loadPage() }
+    @Published var address: String
+    @Published var interval: Double
+    @Published var maxClicks: Int
+    @Published var mode: String
+    @Published var running = false
+    @Published var clicks = 0
+    @Published var points: [CGPoint]
+    @Published var editingPoints = true
+    @Published var status = "打开网页后，点击页面添加连点位置。"
 
-                    Button("打开") { loadPage() }
-                        .buttonStyle(.borderedProminent)
+    let modes = ["单点", "循环", "随机", "同时"]
 
-                    Button {
-                        webView?.reload()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("刷新网页")
-                }
-                .padding(.horizontal)
+    private var defaultsPrefix: String { "session\(id)." }
 
-                Picker("操作方式", selection: $editingPoints) {
-                    Text("添加点位").tag(true)
-                    Text("操作网页").tag(false)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
+    init(index: Int) {
+        id = index
+        let defaults = UserDefaults.standard
+        let prefix = "session\(index)."
+        address = defaults.string(forKey: prefix + "address") ?? "https://example.com"
+        let savedInterval = defaults.double(forKey: prefix + "interval")
+        interval = savedInterval > 0 ? savedInterval : 1.0
+        maxClicks = defaults.integer(forKey: prefix + "maxClicks")
+        mode = defaults.string(forKey: prefix + "mode") ?? "循环"
+        if let data = defaults.data(forKey: prefix + "points"),
+           let decoded = try? JSONDecoder().decode([CGPoint].self, from: data),
+           !decoded.isEmpty {
+            points = decoded
+        } else {
+            points = [CGPoint(x: 0.5, y: 0.5)]
+        }
 
-                ZStack(alignment: .topLeading) {
-                    BrowserView(
-                        webView: $webView,
-                        editingPoints: editingPoints,
-                        onTap: { location, size in
-                            guard size.width > 0, size.height > 0 else { return }
-                            let point = CGPoint(
-                                x: min(max(location.x / size.width, 0), 1),
-                                y: min(max(location.y / size.height, 0), 1)
-                            )
-                            if points.count == 1 && points[0] == CGPoint(x: 0.5, y: 0.5) {
-                                points = [point]
-                            } else {
-                                points.append(point)
-                            }
-                            status = "已设置 \(points.count) 个点位。"
-                        },
-                        onCount: { count in
-                            clicks = count
-                        },
-                        onFinished: { count in
-                            clicks = count
-                            running = false
-                            status = "已完成，共点击 \(count) 次。"
-                        }
-                    )
+        let controller = WKUserContentController()
+        controller.addUserScript(
+            WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController = controller
+        configuration.allowsInlineMediaPlayback = true
+        // Each session gets its own website data store so logins/cookies
+        // of the four webpages never interfere with each other.
+        configuration.websiteDataStore = WKWebsiteDataStore.nonPersistent()
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
 
-                    GeometryReader { geometry in
-                        ForEach(Array(points.enumerated()), id: \.offset) { index, point in
-                            ZStack {
-                                Circle()
-                                    .fill(Color.red.opacity(0.85))
-                                    .frame(width: 30, height: 30)
-                                Circle()
-                                    .stroke(Color.white, lineWidth: 2)
-                                    .frame(width: 30, height: 30)
-                                Text("\(index + 1)")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.white)
-                            }
-                            .position(
-                                x: point.x * geometry.size.width,
-                                y: point.y * geometry.size.height
-                            )
-                        }
-                    }
-                    .allowsHitTesting(false)
+        controller.add(WeakScriptMessageHandler(delegate: self), name: "tapTip")
+        webView.allowsBackForwardNavigationGestures = true
 
-                    Text(editingPoints ? "点击网页添加点位 · 已设 \(points.count) 个" : "网页操作模式 · 点位不会被修改")
-                        .font(.caption)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Capsule())
-                        .padding(8)
-                        .allowsHitTesting(false)
-                }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.delegate = self
+        tap.cancelsTouchesInView = true
+        webView.addGestureRecognizer(tap)
 
-                Form {
-                    Picker("点击模式", selection: $mode) {
-                        ForEach(modes, id: \.self) { Text($0) }
-                    }
-                    .disabled(running)
-
-                    HStack {
-                        Text("间隔")
-                        Slider(value: $interval, in: 0.1...10, step: 0.1)
-                            .disabled(running)
-                        Text(String(format: "%.1fs", interval))
-                            .monospacedDigit()
-                            .frame(width: 48, alignment: .trailing)
-                    }
-
-                    Stepper(
-                        "点击次数：\(maxClicks == 0 ? "不限" : "\(maxClicks)")",
-                        value: $maxClicks,
-                        in: 0...100_000,
-                        step: 10
-                    )
-                    .disabled(running)
-
-                    HStack {
-                        Text("累计点击")
-                        Spacer()
-                        Text("\(clicks)").monospacedDigit()
-                    }
-
-                    Text(status)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    HStack {
-                        Button("清除点位") {
-                            points.removeAll()
-                            status = "点位已清除。"
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(running || points.isEmpty)
-
-                        Button("中心点") {
-                            points = [CGPoint(x: 0.5, y: 0.5)]
-                            status = "已恢复为中心点。"
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(running)
-
-                        Spacer()
-
-                        Button(running ? "停止" : "开始") {
-                            if running {
-                                stop()
-                            } else {
-                                start()
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(running ? .red : .green)
-                        .disabled(points.isEmpty)
-                    }
-                }
-                .frame(height: 290)
-            }
-            .navigationTitle("免费连点器")
-            .onDisappear { stop() }
+        if let url = URL(string: address) {
+            webView.load(URLRequest(url: url))
         }
     }
 
-    private func loadPage() {
+    var title: String { "任务 \(id + 1)" }
+
+    func saveSettings() {
+        let defaults = UserDefaults.standard
+        defaults.set(address, forKey: defaultsPrefix + "address")
+        defaults.set(interval, forKey: defaultsPrefix + "interval")
+        defaults.set(maxClicks, forKey: defaultsPrefix + "maxClicks")
+        defaults.set(mode, forKey: defaultsPrefix + "mode")
+        if let data = try? JSONEncoder().encode(points) {
+            defaults.set(data, forKey: defaultsPrefix + "points")
+        }
+    }
+
+    func loadPage() {
         stop()
         var value = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
@@ -185,38 +89,67 @@ struct ContentView: View {
             return
         }
         address = value
-        webView?.load(URLRequest(url: url))
+        saveSettings()
+        webView.load(URLRequest(url: url))
         status = "正在打开网页…"
     }
 
-    private func start() {
+    func reload() {
+        webView.reload()
+    }
+
+    func addPoint(at location: CGPoint, in size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let point = CGPoint(
+            x: min(max(location.x / size.width, 0), 1),
+            y: min(max(location.y / size.height, 0), 1)
+        )
+        if points.count == 1 && points[0] == CGPoint(x: 0.5, y: 0.5) {
+            points = [point]
+        } else {
+            points.append(point)
+        }
+        saveSettings()
+        status = "已设置 \(points.count) 个点位。"
+    }
+
+    func clearPoints() {
+        points.removeAll()
+        saveSettings()
+        status = "点位已清除。"
+    }
+
+    func centerPoint() {
+        points = [CGPoint(x: 0.5, y: 0.5)]
+        saveSettings()
+        status = "已恢复为中心点。"
+    }
+
+    func start() {
+        guard !running else { return }
         guard !points.isEmpty else {
             status = "请先添加至少一个点位。"
             return
         }
-        guard let webView else {
-            status = "网页还没有准备好，请稍后再试。"
-            return
-        }
-
+        saveSettings()
         clicks = 0
         running = true
-        status = "正在连点，切换到“操作网页”也不会改变点位。"
+        status = "正在连点。"
 
         let normalized = points.map { ["x": Double($0.x), "y": Double($0.y)] }
         let script = "window.__tapTipStart && window.__tapTipStart(\(json(normalized)), \(max(0.1, interval)), \(maxClicks), '\(mode)');"
-        webView.evaluateJavaScript(script) { _, error in
+        webView.evaluateJavaScript(script) { [weak self] _, error in
             if error != nil {
-                running = false
-                status = "启动失败：请等网页加载完成后再试。"
+                self?.running = false
+                self?.status = "启动失败：请等网页加载完成后再试。"
             }
         }
     }
 
-    private func stop() {
+    func stop() {
         let wasRunning = running
         running = false
-        webView?.evaluateJavaScript("window.__tapTipStop && window.__tapTipStop();")
+        webView.evaluateJavaScript("window.__tapTipStop && window.__tapTipStop();")
         if wasRunning {
             status = "已停止，共点击 \(clicks) 次。"
         }
@@ -231,116 +164,43 @@ struct ContentView: View {
         }
         return text
     }
-}
 
-struct BrowserView: UIViewRepresentable {
-    @Binding var webView: WKWebView?
-    var editingPoints: Bool
-    var onTap: (CGPoint, CGSize) -> Void
-    var onCount: (Int) -> Void
-    var onFinished: (Int) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            editingPoints: editingPoints,
-            onTap: onTap,
-            onCount: onCount,
-            onFinished: onFinished
-        )
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard editingPoints else { return }
+        addPoint(at: gesture.location(in: webView), in: webView.bounds.size)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let controller = WKUserContentController()
-        controller.addUserScript(
-            WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        )
-        controller.add(WeakScriptMessageHandler(delegate: context.coordinator), name: "tapTip")
-
-        let configuration = WKWebViewConfiguration()
-        configuration.userContentController = controller
-        configuration.allowsInlineMediaPlayback = true
-
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        view.allowsBackForwardNavigationGestures = true
-
-        let tap = UITapGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handleTap(_:))
-        )
-        tap.delegate = context.coordinator
-        tap.cancelsTouchesInView = true
-        view.addGestureRecognizer(tap)
-
-        context.coordinator.view = view
-        if let url = URL(string: "https://example.com") {
-            view.load(URLRequest(url: url))
-        }
-        DispatchQueue.main.async { webView = view }
-        return view
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldReceive touch: UITouch
+    ) -> Bool {
+        editingPoints
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        context.coordinator.editingPoints = editingPoints
-        context.coordinator.onTap = onTap
-        context.coordinator.onCount = onCount
-        context.coordinator.onFinished = onFinished
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate, WKScriptMessageHandler {
-        weak var view: WKWebView?
-        var editingPoints: Bool
-        var onTap: (CGPoint, CGSize) -> Void
-        var onCount: (Int) -> Void
-        var onFinished: (Int) -> Void
-
-        init(
-            editingPoints: Bool,
-            onTap: @escaping (CGPoint, CGSize) -> Void,
-            onCount: @escaping (Int) -> Void,
-            onFinished: @escaping (Int) -> Void
-        ) {
-            self.editingPoints = editingPoints
-            self.onTap = onTap
-            self.onCount = onCount
-            self.onFinished = onFinished
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard
+            let body = message.body as? [String: Any],
+            let type = body["type"] as? String
+        else {
+            return
         }
-
-        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            guard editingPoints, let view else { return }
-            onTap(gesture.location(in: view), view.bounds.size)
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldReceive touch: UITouch
-        ) -> Bool {
-            editingPoints
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool {
-            true
-        }
-
-        func userContentController(
-            _ userContentController: WKUserContentController,
-            didReceive message: WKScriptMessage
-        ) {
-            guard
-                let body = message.body as? [String: Any],
-                let type = body["type"] as? String
-            else {
-                return
-            }
-            let count = (body["count"] as? NSNumber)?.intValue ?? 0
-            DispatchQueue.main.async {
-                if type == "finished" {
-                    self.onFinished(count)
-                } else if type == "count" {
-                    self.onCount(count)
-                }
+        let count = (body["count"] as? NSNumber)?.intValue ?? 0
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.clicks = count
+            if type == "finished" {
+                self.running = false
+                self.status = "已完成，共点击 \(count) 次。"
             }
         }
     }
@@ -452,5 +312,315 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         didReceive message: WKScriptMessage
     ) {
         delegate?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+// MARK: - Web view wrapper (reuses the session's own WKWebView)
+
+struct BrowserView: UIViewRepresentable {
+    let session: ClickSession
+
+    func makeUIView(context: Context) -> WKWebView {
+        session.webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+// MARK: - Point markers
+
+struct PointMarkers: View {
+    let points: [CGPoint]
+    var markerSize: CGFloat = 30
+
+    var body: some View {
+        GeometryReader { geometry in
+            ForEach(Array(points.enumerated()), id: \.offset) { index, point in
+                ZStack {
+                    Circle()
+                        .fill(Color.red.opacity(0.85))
+                        .frame(width: markerSize, height: markerSize)
+                    Circle()
+                        .stroke(Color.white, lineWidth: 2)
+                        .frame(width: markerSize, height: markerSize)
+                    Text("\(index + 1)")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white)
+                }
+                .position(
+                    x: point.x * geometry.size.width,
+                    y: point.y * geometry.size.height
+                )
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - One panel in the 2x2 grid
+
+struct SessionPanel: View {
+    @ObservedObject var session: ClickSession
+    var isExpandedElsewhere: Bool
+    var onExpand: () -> Void
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(session.running ? Color.green : Color.gray.opacity(0.5))
+                    .frame(width: 9, height: 9)
+                Text(session.title)
+                    .font(.subheadline.bold())
+                Text("\(session.clicks) 次")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer()
+                Button {
+                    session.running ? session.stop() : session.start()
+                } label: {
+                    Image(systemName: session.running ? "stop.fill" : "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(session.running ? .red : .green)
+                .controlSize(.small)
+                .disabled(session.points.isEmpty)
+                .accessibilityLabel(session.running ? "停止\(session.title)" : "开始\(session.title)")
+
+                Button {
+                    onExpand()
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel("放大\(session.title)设置")
+            }
+
+            ZStack {
+                if isExpandedElsewhere {
+                    Color.secondary.opacity(0.12)
+                    Text("正在放大设置")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    BrowserView(session: session)
+                    PointMarkers(points: session.points, markerSize: 22)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.secondary.opacity(0.35), lineWidth: 1)
+            )
+
+            HStack {
+                Text("\(session.mode) · \(String(format: "%.1fs", session.interval)) · \(session.points.count) 点")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Text(session.running ? "运行中" : "已停止")
+                    .font(.caption2)
+                    .foregroundStyle(session.running ? .green : .secondary)
+            }
+        }
+        .padding(6)
+        .background(Color.secondary.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+// MARK: - Full-size editor for one session
+
+struct SessionEditor: View {
+    @ObservedObject var session: ClickSession
+    var onClose: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Text(session.title)
+                    .font(.headline)
+                Circle()
+                    .fill(session.running ? Color.green : Color.gray.opacity(0.5))
+                    .frame(width: 9, height: 9)
+                Spacer()
+                Button("返回四宫格") { onClose() }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.horizontal)
+
+            HStack(spacing: 8) {
+                TextField("输入网页地址", text: $session.address)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { session.loadPage() }
+
+                Button("打开") { session.loadPage() }
+                    .buttonStyle(.borderedProminent)
+
+                Button {
+                    session.reload()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("刷新网页")
+            }
+            .padding(.horizontal)
+
+            Picker("操作方式", selection: $session.editingPoints) {
+                Text("添加点位").tag(true)
+                Text("操作网页").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+
+            ZStack(alignment: .topLeading) {
+                BrowserView(session: session)
+                PointMarkers(points: session.points)
+
+                Text(session.editingPoints ? "点击网页添加点位 · 已设 \(session.points.count) 个" : "网页操作模式 · 点位不会被修改")
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Capsule())
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+
+            Form {
+                Picker("点击模式", selection: $session.mode) {
+                    ForEach(session.modes, id: \.self) { Text($0) }
+                }
+                .disabled(session.running)
+
+                HStack {
+                    Text("间隔")
+                    Slider(value: $session.interval, in: 0.1...10, step: 0.1)
+                        .disabled(session.running)
+                    Text(String(format: "%.1fs", session.interval))
+                        .monospacedDigit()
+                        .frame(width: 48, alignment: .trailing)
+                }
+
+                Stepper(
+                    "点击次数：\(session.maxClicks == 0 ? "不限" : "\(session.maxClicks)")",
+                    value: $session.maxClicks,
+                    in: 0...100_000,
+                    step: 10
+                )
+                .disabled(session.running)
+
+                HStack {
+                    Text("累计点击")
+                    Spacer()
+                    Text("\(session.clicks)").monospacedDigit()
+                }
+
+                Text(session.status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    Button("清除点位") { session.clearPoints() }
+                        .buttonStyle(.bordered)
+                        .disabled(session.running || session.points.isEmpty)
+
+                    Button("中心点") { session.centerPoint() }
+                        .buttonStyle(.bordered)
+                        .disabled(session.running)
+
+                    Spacer()
+
+                    Button(session.running ? "停止" : "开始") {
+                        session.running ? session.stop() : session.start()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(session.running ? .red : .green)
+                    .disabled(session.points.isEmpty)
+                }
+            }
+            .frame(height: 290)
+        }
+        .padding(.vertical, 8)
+        .background(Color(.systemBackground))
+    }
+}
+
+// MARK: - Main view: 4 independent webpages in one interface
+
+struct ContentView: View {
+    @State private var sessions: [ClickSession] = (0..<4).map { ClickSession(index: $0) }
+    @State private var expandedID: Int?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        Button("全部开始") {
+                            sessions.forEach { $0.start() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+
+                        Button("全部停止") {
+                            sessions.forEach { $0.stop() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+
+                        Spacer()
+
+                        Text("4 个网页互不干涉")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal)
+
+                    GeometryReader { geometry in
+                        let spacing: CGFloat = 8
+                        let cellWidth = (geometry.size.width - spacing) / 2
+                        let cellHeight = (geometry.size.height - spacing) / 2
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.fixed(cellWidth), spacing: spacing),
+                                GridItem(.fixed(cellWidth), spacing: spacing)
+                            ],
+                            spacing: spacing
+                        ) {
+                            ForEach(sessions) { session in
+                                SessionPanel(
+                                    session: session,
+                                    isExpandedElsewhere: expandedID == session.id,
+                                    onExpand: { expandedID = session.id }
+                                )
+                                .frame(width: cellWidth, height: cellHeight)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+
+                if let expandedID,
+                   let session = sessions.first(where: { $0.id == expandedID }) {
+                    SessionEditor(session: session) {
+                        self.expandedID = nil
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .navigationTitle("免费连点器")
+            .navigationBarTitleDisplayMode(.inline)
+            .onDisappear {
+                sessions.forEach { $0.stop() }
+            }
+        }
     }
 }
