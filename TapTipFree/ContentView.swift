@@ -137,7 +137,7 @@ final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRec
         status = "正在连点。"
 
         let normalized = points.map { ["x": Double($0.x), "y": Double($0.y)] }
-        let script = "window.__tapTipStart && window.__tapTipStart(\(json(normalized)), \(max(0.1, interval)), \(maxClicks), '\(mode)');"
+        let script = "window.__tapTipStart && window.__tapTipStart(\(json(normalized)), \(max(0.01, interval)), \(maxClicks), '\(mode)');"
         webView.evaluateJavaScript(script) { [weak self] _, error in
             if error != nil {
                 self?.running = false
@@ -270,7 +270,7 @@ final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRec
             dispatch(el, type, x, y);
           });
           count += 1;
-          post('count', count);
+          if (count % 10 === 0) post('count', count);
           return true;
         }
 
@@ -294,7 +294,7 @@ final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRec
           }
         }
 
-        window.__tapTipTimer = setInterval(tick, Math.max(100, interval * 1000));
+        window.__tapTipTimer = setInterval(tick, Math.max(10, interval * 1000));
       };
     })();
     """#
@@ -416,7 +416,7 @@ struct SessionPanel: View {
             )
 
             HStack {
-                Text("\(session.mode) · \(String(format: "%.1fs", session.interval)) · \(session.points.count) 点")
+                Text("\(session.mode) · \(String(format: "%.2fs", session.interval)) · \(session.points.count) 点")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -502,12 +502,27 @@ struct SessionEditor: View {
 
                 HStack {
                     Text("间隔")
-                    Slider(value: $session.interval, in: 0.1...10, step: 0.1)
+                    Slider(value: $session.interval, in: 0.01...10, step: 0.01)
                         .disabled(session.running)
-                    Text(String(format: "%.1fs", session.interval))
+                    Text(String(format: "%.2fs", session.interval))
                         .monospacedDigit()
                         .frame(width: 48, alignment: .trailing)
                 }
+
+                HStack {
+                    Text("快速间隔")
+                    Spacer()
+                    ForEach([0.01, 0.05, 0.1, 0.5, 1.0], id: \.self) { value in
+                        Button(String(format: "%.2fs", value)) {
+                            session.interval = value
+                            session.saveSettings()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(abs(session.interval - value) < 0.001 ? .blue : .gray)
+                    }
+                }
+                .disabled(session.running)
 
                 Stepper(
                     "点击次数：\(session.maxClicks == 0 ? "不限" : "\(session.maxClicks)")",
@@ -546,7 +561,7 @@ struct SessionEditor: View {
                     .disabled(session.points.isEmpty)
                 }
             }
-            .frame(height: 290)
+            .frame(height: 340)
         }
         .padding(.vertical, 8)
         .background(Color(.systemBackground))
