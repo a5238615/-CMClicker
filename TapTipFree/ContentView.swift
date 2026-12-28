@@ -3,7 +3,14 @@ import WebKit
 
 // MARK: - Independent click session (one webpage + one task)
 
-final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRecognizerDelegate, WKScriptMessageHandler {
+struct HistoryItem: Codable, Identifiable {
+    var id: String { url + "|" + String(date.timeIntervalSince1970) }
+    let url: String
+    let title: String
+    let date: Date
+}
+
+final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRecognizerDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     let id: Int
     let webView: WKWebView
 
@@ -16,6 +23,7 @@ final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRec
     @Published var points: [CGPoint]
     @Published var editingPoints = true
     @Published var status = "打开网页后，点击页面添加连点位置。"
+    @Published var history: [HistoryItem] = []
 
     let modes = ["单点", "循环", "随机", "同时"]
 
@@ -38,6 +46,11 @@ final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRec
             points = [CGPoint(x: 0.5, y: 0.5)]
         }
 
+        if let data = defaults.data(forKey: prefix + "history"),
+           let decoded = try? JSONDecoder().decode([HistoryItem].self, from: data) {
+            history = decoded
+        }
+
         let controller = WKUserContentController()
         controller.addUserScript(
             WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
@@ -45,14 +58,24 @@ final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRec
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = controller
         configuration.allowsInlineMediaPlayback = true
-        // Each session gets its own website data store so logins/cookies
-        // of the four webpages never interfere with each other.
-        configuration.websiteDataStore = WKWebsiteDataStore.nonPersistent()
+        // Each session gets its own persistent website data store:
+        // cookies, local storage and logins are kept across launches,
+        // while the four webpages never interfere with each other.
+        let storeKey = prefix + "dataStoreID"
+        let storeID: UUID
+        if let saved = defaults.string(forKey: storeKey), let uuid = UUID(uuidString: saved) {
+            storeID = uuid
+        } else {
+            storeID = UUID()
+            defaults.set(storeID.uuidString, forKey: storeKey)
+        }
+        configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: storeID)
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
 
         controller.add(WeakScriptMessageHandler(delegate: self), name: "tapTip")
         webView.allowsBackForwardNavigationGestures = true
+        webView.navigationDelegate = self
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         tap.delegate = self
@@ -74,6 +97,32 @@ final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRec
         defaults.set(mode, forKey: defaultsPrefix + "mode")
         if let data = try? JSONEncoder().encode(points) {
             defaults.set(data, forKey: defaultsPrefix + "points")
+        }
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        UserDefaults.standard.removeObject(forKey: defaultsPrefix + "history")
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let url = webView.url?.absoluteString, url.hasPrefix("http") else { return }
+        let item = HistoryItem(url: url, title: webView.title ?? url, date: Date())
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.history.first?.url == url {
+                self.history[0] = item
+            } else {
+                self.history.insert(item, at: 0)
+            }
+            if self.history.count > 100 {
+                self.history = Array(self.history.prefix(100))
+            }
+            if let data = try? JSONEncoder().encode(self.history) {
+                UserDefaults.standard.set(data, forKey: self.defaultsPrefix + "history")
+            }
+            self.address = url
+            self.saveSettings()
         }
     }
 
@@ -427,6 +476,7 @@ struct SessionEditor: View {
     @ObservedObject var session: ClickSession
     var onClose: () -> Void
     @State private var showSettings = true
+    @State private var showHistory = false
 
     var body: some View {
         VStack(spacing: 10) {
@@ -462,6 +512,14 @@ struct SessionEditor: View {
                 }
                 .buttonStyle(.bordered)
                 .accessibilityLabel("刷新网页")
+
+                Button {
+                    showHistory = true
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("浏览记录")
             }
             .padding(.horizontal)
 
@@ -553,6 +611,43 @@ struct SessionEditor: View {
         }
         .padding(.vertical, 8)
         .background(Color(.systemBackground))
+        .sheet(isPresented: $showHistory) {
+            NavigationStack {
+                List {
+                    if session.history.isEmpty {
+                        Text("暂无浏览记录")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(session.history) { item in
+                        Button {
+                            session.address = item.url
+                            session.loadPage()
+                            showHistory = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title.isEmpty ? item.url : item.title)
+                                    .lineLimit(1)
+                                Text(item.url)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("\(session.title)浏览记录")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("清空") { session.clearHistory() }
+                            .disabled(session.history.isEmpty)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("关闭") { showHistory = false }
+                    }
+                }
+            }
+        }
     }
 }
 
