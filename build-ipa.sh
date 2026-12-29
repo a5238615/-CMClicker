@@ -31,3 +31,4 @@ ls -lh TapTipFree-unsigned.ipa
 # Retry cloud build again
 # Retry v1.1 build
 # Retry v1.1 build morning
+# Retry refresh-all build
