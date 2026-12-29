@@ -1,734 +1,1179 @@
 import SwiftUI
 import WebKit
+import UIKit
+import UserNotifications
 
-// MARK: - Independent click session (one webpage + one task)
+// MARK: - 地区数据（省份对应中国移动省级网上营业厅子站）
 
-struct HistoryItem: Codable, Identifiable {
-    var id: String { url + "|" + String(date.timeIntervalSince1970) }
-    let url: String
-    let title: String
-    let date: Date
+struct Province: Identifiable, Hashable {
+    let name: String
+    let code: String
+    let cities: [String]
+    var id: String { code }
+    var homeURL: String { "https://www.\(code).10086.cn/" }
 }
 
-final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRecognizerDelegate, WKScriptMessageHandler, WKNavigationDelegate {
-    let id: Int
+let allProvinces: [Province] = [
+    Province(name: "北京", code: "bj", cities: ["北京"]),
+    Province(name: "天津", code: "tj", cities: ["天津"]),
+    Province(name: "河北", code: "he", cities: ["石家庄", "唐山", "秦皇岛", "邯郸", "邢台", "保定", "张家口", "承德", "沧州", "廊坊", "衡水"]),
+    Province(name: "山西", code: "sx", cities: ["太原", "大同", "阳泉", "长治", "晋城", "朔州", "晋中", "运城", "忻州", "临汾", "吕梁"]),
+    Province(name: "内蒙古", code: "nm", cities: ["呼和浩特", "包头", "乌海", "赤峰", "通辽", "鄂尔多斯", "呼伦贝尔", "巴彦淖尔", "乌兰察布"]),
+    Province(name: "辽宁", code: "ln", cities: ["沈阳", "大连", "鞍山", "抚顺", "本溪", "丹东", "锦州", "营口", "阜新", "辽阳", "盘锦", "铁岭", "朝阳", "葫芦岛"]),
+    Province(name: "吉林", code: "jl", cities: ["长春", "吉林", "四平", "辽源", "通化", "白山", "松原", "白城", "延边"]),
+    Province(name: "黑龙江", code: "hl", cities: ["哈尔滨", "齐齐哈尔", "鸡西", "鹤岗", "双鸭山", "大庆", "伊春", "佳木斯", "七台河", "牡丹江", "黑河", "绥化"]),
+    Province(name: "上海", code: "sh", cities: ["上海"]),
+    Province(name: "江苏", code: "js", cities: ["南京", "无锡", "徐州", "常州", "苏州", "南通", "连云港", "淮安", "盐城", "扬州", "镇江", "泰州", "宿迁"]),
+    Province(name: "浙江", code: "zj", cities: ["杭州", "宁波", "温州", "嘉兴", "湖州", "绍兴", "金华", "衢州", "舟山", "台州", "丽水"]),
+    Province(name: "安徽", code: "ah", cities: ["合肥", "芜湖", "蚌埠", "淮南", "马鞍山", "淮北", "铜陵", "安庆", "黄山", "滁州", "阜阳", "宿州", "六安", "亳州", "池州", "宣城"]),
+    Province(name: "福建", code: "fj", cities: ["福州", "厦门", "莆田", "三明", "泉州", "漳州", "南平", "龙岩", "宁德"]),
+    Province(name: "江西", code: "jx", cities: ["南昌", "景德镇", "萍乡", "九江", "新余", "鹰潭", "赣州", "吉安", "宜春", "抚州", "上饶"]),
+    Province(name: "山东", code: "sd", cities: ["济南", "青岛", "淄博", "枣庄", "东营", "烟台", "潍坊", "济宁", "泰安", "威海", "日照", "临沂", "德州", "聊城", "滨州", "菏泽"]),
+    Province(name: "河南", code: "ha", cities: ["郑州", "开封", "洛阳", "平顶山", "安阳", "鹤壁", "新乡", "焦作", "濮阳", "许昌", "漯河", "三门峡", "南阳", "商丘", "信阳", "周口", "驻马店"]),
+    Province(name: "湖北", code: "hb", cities: ["武汉", "黄石", "十堰", "宜昌", "襄阳", "鄂州", "荆门", "孝感", "荆州", "黄冈", "咸宁", "随州", "恩施", "仙桃", "潜江", "天门", "神农架"]),
+    Province(name: "湖南", code: "hn", cities: ["长沙", "株洲", "湘潭", "衡阳", "邵阳", "岳阳", "常德", "张家界", "益阳", "郴州", "永州", "怀化", "娄底", "湘西"]),
+    Province(name: "广东", code: "gd", cities: ["广州", "韶关", "深圳", "珠海", "汕头", "佛山", "江门", "湛江", "茂名", "肇庆", "惠州", "梅州", "汕尾", "河源", "阳江", "清远", "东莞", "中山", "潮州", "揭阳", "云浮"]),
+    Province(name: "广西", code: "gx", cities: ["南宁", "柳州", "桂林", "梧州", "北海", "防城港", "钦州", "贵港", "玉林", "百色", "贺州", "河池", "来宾", "崇左"]),
+    Province(name: "海南", code: "hi", cities: ["海口", "三亚", "三沙", "儋州"]),
+    Province(name: "重庆", code: "cq", cities: ["重庆"]),
+    Province(name: "四川", code: "sc", cities: ["成都", "自贡", "攀枝花", "泸州", "德阳", "绵阳", "广元", "遂宁", "内江", "乐山", "南充", "眉山", "宜宾", "广安", "达州", "雅安", "巴中", "资阳"]),
+    Province(name: "贵州", code: "gz", cities: ["贵阳", "六盘水", "遵义", "安顺", "毕节", "铜仁", "黔西南", "黔东南", "黔南"]),
+    Province(name: "云南", code: "yn", cities: ["昆明", "曲靖", "玉溪", "保山", "昭通", "丽江", "普洱", "临沧", "楚雄", "红河", "文山", "西双版纳", "大理", "德宏", "怒江", "迪庆"]),
+    Province(name: "西藏", code: "xz", cities: ["拉萨", "日喀则", "昌都", "林芝", "山南", "那曲", "阿里"]),
+    Province(name: "陕西", code: "sn", cities: ["西安", "铜川", "宝鸡", "咸阳", "渭南", "延安", "汉中", "榆林", "安康", "商洛"]),
+    Province(name: "甘肃", code: "gs", cities: ["兰州", "嘉峪关", "金昌", "白银", "天水", "武威", "张掖", "平凉", "酒泉", "庆阳", "定西", "陇南"]),
+    Province(name: "青海", code: "qh", cities: ["西宁", "海东", "海北", "黄南", "海南", "果洛", "玉树", "海西"]),
+    Province(name: "宁夏", code: "nx", cities: ["银川", "石嘴山", "吴忠", "固原", "中卫"]),
+    Province(name: "新疆", code: "xj", cities: ["乌鲁木齐", "克拉玛依", "吐鲁番", "哈密", "昌吉", "博尔塔拉", "巴音郭楞", "阿克苏", "克孜勒苏", "喀什", "和田", "伊犁", "塔城", "阿勒泰"])
+]
+
+// MARK: - 号码类型
+
+enum NumberType: String, CaseIterable, Identifiable {
+    case all = "全部号码"
+    case normal = "普通号码"
+    case premium188 = "188靓号"
+    case aaaa = "AAAA豹子"
+    case aaa = "AAA豹子"
+    case aabb = "AABB"
+    case abab = "ABAB"
+    case abba = "ABBA"
+    case aaab = "AAAB/ABBB"
+    case abcd = "ABCD顺子"
+    case abcabc = "ABCABC"
+    case birthday = "生日尾号"
+    case lucky68 = "含6/8"
+    case no4 = "不含4"
+
+    var id: String { rawValue }
+}
+
+let mobilePrefixes = ["全部号段", "134", "135", "136", "137", "138", "139", "147", "150", "151", "152", "157", "158", "159", "172", "178", "182", "183", "184", "187", "188", "195", "197", "198"]
+
+// MARK: - 号码分析
+
+enum NumberAnalyzer {
+    static func digitsOnly(_ value: String) -> String {
+        value.filter { $0.isNumber }
+    }
+
+    static func isValidMobile(_ value: String) -> Bool {
+        let number = digitsOnly(value)
+        guard number.count == 11, number.hasPrefix("1") else { return false }
+        let second = Array(number)[1]
+        return second >= "3" && second <= "9"
+    }
+
+    static func formatted(_ value: String) -> String {
+        let number = digitsOnly(value)
+        guard number.count == 11 else { return value }
+        let chars = Array(number)
+        return String(chars[0..<3]) + " " + String(chars[3..<7]) + " " + String(chars[7..<11])
+    }
+
+    static func tail(_ number: String, _ count: Int) -> String {
+        String(digitsOnly(number).suffix(count))
+    }
+
+    private static func isSequential(_ value: String) -> Bool {
+        let digits = value.compactMap { Int(String($0)) }
+        guard digits.count >= 3 else { return false }
+        let ascending = zip(digits, digits.dropFirst()).allSatisfy { pair in pair.1 - pair.0 == 1 }
+        let descending = zip(digits, digits.dropFirst()).allSatisfy { pair in pair.0 - pair.1 == 1 }
+        return ascending || descending
+    }
+
+    private static func longestRun(_ value: String) -> Int {
+        var best = 1
+        var current = 1
+        let chars = Array(value)
+        guard chars.count > 1 else { return chars.count }
+        for index in 1..<chars.count {
+            if chars[index] == chars[index - 1] {
+                current += 1
+                best = max(best, current)
+            } else {
+                current = 1
+            }
+        }
+        return best
+    }
+
+    static func tags(for rawNumber: String) -> [String] {
+        let number = digitsOnly(rawNumber)
+        guard number.count == 11 else { return [] }
+        let tail4 = tail(number, 4)
+        let tail6 = tail(number, 6)
+        let chars = Array(tail4)
+        var result: [String] = []
+
+        if number.hasPrefix("188") { result.append("188靓号") }
+        if Set(chars).count == 1 {
+            result.append("AAAA豹子")
+        } else if longestRun(tail4) >= 3 {
+            result.append("AAA豹子")
+        }
+        if chars.count == 4 {
+            if chars[0] == chars[1], chars[2] == chars[3], chars[0] != chars[2] {
+                result.append("AABB")
+            }
+            if chars[0] == chars[2], chars[1] == chars[3], chars[0] != chars[1] {
+                result.append("ABAB")
+            }
+            if chars[0] == chars[3], chars[1] == chars[2], chars[0] != chars[1] {
+                result.append("ABBA")
+            }
+            let aaab = chars[0] == chars[1] && chars[1] == chars[2] && chars[2] != chars[3]
+            let abbb = chars[1] == chars[2] && chars[2] == chars[3] && chars[0] != chars[1]
+            if aaab || abbb { result.append("AAAB/ABBB") }
+            if isSequential(tail4) { result.append("ABCD顺子") }
+        }
+        if tail6.count == 6 {
+            let six = Array(tail6)
+            if six[0] == six[3], six[1] == six[4], six[2] == six[5] {
+                result.append("ABCABC")
+            }
+        }
+        if isBirthdayTail(tail4) { result.append("生日尾号") }
+        if tail4.contains("6") || tail4.contains("8") { result.append("含6/8") }
+        if !number.contains("4") { result.append("不含4") }
+        if result.isEmpty || result == ["不含4"] || result == ["含6/8"] || result == ["含6/8", "不含4"] {
+            result.insert("普通号码", at: 0)
+        }
+        return result
+    }
+
+    static func isBirthdayTail(_ tail4: String) -> Bool {
+        guard tail4.count == 4, let month = Int(tail4.prefix(2)), let day = Int(tail4.suffix(2)) else {
+            return false
+        }
+        return (1...12).contains(month) && (1...31).contains(day)
+    }
+
+    static func score(for rawNumber: String) -> Int {
+        let number = digitsOnly(rawNumber)
+        guard number.count == 11 else { return 0 }
+        let tags = tags(for: number)
+        var score = 10
+        if tags.contains("AAAA豹子") { score = max(score, 100) }
+        if tags.contains("AAA豹子") { score = max(score, 82) }
+        if tags.contains("ABCD顺子") { score = max(score, 78) }
+        if tags.contains("ABCABC") { score = max(score, 74) }
+        if tags.contains("AABB") || tags.contains("ABAB") || tags.contains("ABBA") {
+            score = max(score, 70)
+        }
+        if tags.contains("AAAB/ABBB") { score = max(score, 66) }
+        if tags.contains("188靓号") { score += 8 }
+        if number.contains("888") || number.contains("666") { score += 6 }
+        if tail(number, 4).contains("68") || tail(number, 4).contains("86") { score += 4 }
+        if !number.contains("4") { score += 3 }
+        return min(score, 100)
+    }
+
+    static func matchesType(_ rawNumber: String, type: NumberType) -> Bool {
+        if type == .all { return true }
+        return tags(for: rawNumber).contains(type.rawValue)
+    }
+
+    static func extractNumbers(from text: String) -> [String] {
+        let pattern = #"1[3-9](?:[\s\-]?\d){9}"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let range = NSRange(text.startIndex..., in: text)
+        var seen = Set<String>()
+        var result: [String] = []
+        for match in regex.matches(in: text, range: range) {
+            guard let matchRange = Range(match.range, in: text) else { continue }
+            let number = digitsOnly(String(text[matchRange]))
+            if isValidMobile(number), !seen.contains(number) {
+                seen.insert(number)
+                result.append(number)
+            }
+        }
+        return result
+    }
+}
+
+// MARK: - 扫号状态与网页控制
+
+final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
+    @Published var selectedTab = 0
+    @Published var provinceCode: String { didSet { saveSettings() } }
+    @Published var city: String { didSet { saveSettings() } }
+    @Published var customCity: String { didSet { saveSettings() } }
+    @Published var numberTypeRaw: String { didSet { saveSettings() } }
+    @Published var prefix: String { didSet { saveSettings() } }
+    @Published var keyword: String { didSet { saveSettings() } }
+    @Published var includeDigits: String { didSet { saveSettings() } }
+    @Published var excludeDigits: String { didSet { saveSettings() } }
+    @Published var minScore: Double { didSet { saveSettings() } }
+    @Published var exclude4: Bool { didSet { saveSettings() } }
+
+    /// 扫号间隔，默认 1 秒。
+    @Published var scanInterval: Double { didSet { saveSettings() } }
+    /// 每轮扫号后自动点击官方页的“换一批/刷新号码”，以便扫到新号码。
+    @Published var autoChangeBatch: Bool { didSet { saveSettings() } }
+    /// 每轮扫号前整页刷新（默认关；整页刷新较慢且更容易触发官方风控）。
+    @Published var autoReloadPage: Bool { didSet { saveSettings() } }
+    @Published var stopOnHit: Bool { didSet { saveSettings() } }
+    @Published var autoLocateOnHit: Bool { didSet { saveSettings() } }
+    @Published var autoFavoriteOnHit: Bool { didSet { saveSettings() } }
+    @Published var notifyOnHit: Bool { didSet { saveSettings() } }
+    @Published var desktopMode: Bool { didSet { saveSettings() } }
+
+    @Published var isScanning = false
+    @Published var scanCount = 0
+    @Published var lastScanDate: Date?
+    @Published var status = "先选地区和号码类型，再打开官方选号页，点“开始扫号”。"
+    @Published var results: [String] = []
+    @Published var favorites: [String] = []
+    @Published var address = ""
+    @Published var pageTitle = ""
+    @Published var canGoBack = false
+    @Published var canGoForward = false
+    @Published var selectedNumber: String?
+    @Published var pendingOrderNumber: String?
+    @Published var showImport = false
+
     let webView: WKWebView
+    private var timer: Timer?
+    private var scanInProgress = false
+    private var seenMatched = Set<String>()
 
-    @Published var address: String
-    @Published var interval: Double
-    @Published var maxClicks: Int
-    @Published var mode: String
-    @Published var running = false
-    @Published var clicks = 0
-    @Published var points: [CGPoint]
-    @Published var editingPoints = true
-    @Published var status = "打开网页后，点击页面添加连点位置。"
-    @Published var history: [HistoryItem] = []
+    var province: Province {
+        allProvinces.first { $0.code == provinceCode } ?? allProvinces[16]
+    }
 
-    let modes = ["单点", "循环", "随机", "同时"]
+    var effectiveCity: String {
+        let custom = customCity.trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? city : custom
+    }
 
-    private var defaultsPrefix: String { "session\(id)." }
+    var numberType: NumberType {
+        NumberType(rawValue: numberTypeRaw) ?? .all
+    }
 
-    init(index: Int) {
-        id = index
+    var matchedResults: [String] {
+        results.filter { matchesFilters($0) }
+            .sorted { NumberAnalyzer.score(for: $0) > NumberAnalyzer.score(for: $1) }
+    }
+
+    override init() {
         let defaults = UserDefaults.standard
-        let prefix = "session\(index)."
-        address = defaults.string(forKey: prefix + "address") ?? "https://example.com"
-        let savedInterval = defaults.double(forKey: prefix + "interval")
-        interval = savedInterval > 0 ? savedInterval : 1.0
-        maxClicks = defaults.integer(forKey: prefix + "maxClicks")
-        mode = defaults.string(forKey: prefix + "mode") ?? "循环"
-        if let data = defaults.data(forKey: prefix + "points"),
-           let decoded = try? JSONDecoder().decode([CGPoint].self, from: data),
-           !decoded.isEmpty {
-            points = decoded
-        } else {
-            points = [CGPoint(x: 0.5, y: 0.5)]
-        }
+        provinceCode = defaults.string(forKey: "provinceCode") ?? "hb"
+        city = defaults.string(forKey: "city") ?? "武汉"
+        customCity = defaults.string(forKey: "customCity") ?? ""
+        numberTypeRaw = defaults.string(forKey: "numberTypeRaw") ?? NumberType.all.rawValue
+        prefix = defaults.string(forKey: "prefix") ?? "全部号段"
+        keyword = defaults.string(forKey: "keyword") ?? ""
+        includeDigits = defaults.string(forKey: "includeDigits") ?? ""
+        excludeDigits = defaults.string(forKey: "excludeDigits") ?? ""
+        minScore = defaults.double(forKey: "minScore")
+        exclude4 = defaults.bool(forKey: "exclude4")
+        let savedInterval = defaults.double(forKey: "scanInterval")
+        scanInterval = savedInterval >= 0.5 ? savedInterval : 1.0
+        autoChangeBatch = defaults.object(forKey: "autoChangeBatch") == nil ? true : defaults.bool(forKey: "autoChangeBatch")
+        autoReloadPage = defaults.bool(forKey: "autoReloadPage")
+        stopOnHit = defaults.object(forKey: "stopOnHit") == nil ? true : defaults.bool(forKey: "stopOnHit")
+        autoLocateOnHit = defaults.object(forKey: "autoLocateOnHit") == nil ? true : defaults.bool(forKey: "autoLocateOnHit")
+        autoFavoriteOnHit = defaults.object(forKey: "autoFavoriteOnHit") == nil ? true : defaults.bool(forKey: "autoFavoriteOnHit")
+        notifyOnHit = defaults.object(forKey: "notifyOnHit") == nil ? true : defaults.bool(forKey: "notifyOnHit")
+        desktopMode = defaults.bool(forKey: "desktopMode")
+        favorites = defaults.stringArray(forKey: "favorites") ?? []
+        results = defaults.stringArray(forKey: "lastResults") ?? []
 
-        if let data = defaults.data(forKey: prefix + "history"),
-           let decoded = try? JSONDecoder().decode([HistoryItem].self, from: data) {
-            history = decoded
-        }
-
-        let controller = WKUserContentController()
-        controller.addUserScript(
-            WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        )
         let configuration = WKWebViewConfiguration()
-        configuration.userContentController = controller
         configuration.allowsInlineMediaPlayback = true
-        // Each session gets its own persistent website data store:
-        // cookies, local storage and logins are kept across launches,
-        // while the four webpages never interfere with each other.
-        let storeKey = prefix + "dataStoreID"
-        let storeID: UUID
-        if let saved = defaults.string(forKey: storeKey), let uuid = UUID(uuidString: saved) {
-            storeID = uuid
-        } else {
-            storeID = UUID()
-            defaults.set(storeID.uuidString, forKey: storeKey)
-        }
-        configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: storeID)
+        // 使用持久化网站数据：官方站登录状态、Cookie 在关掉 App 后仍保留。
+        configuration.websiteDataStore = WKWebsiteDataStore.default()
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
-
-        controller.add(WeakScriptMessageHandler(delegate: self), name: "tapTip")
-        webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = self
-
-        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-        tap.delegate = self
-        tap.cancelsTouchesInView = true
-        webView.addGestureRecognizer(tap)
-
-        if let url = URL(string: address) {
-            webView.load(URLRequest(url: url))
-        }
+        webView.allowsBackForwardNavigationGestures = true
+        applyUserAgent()
+        address = province.homeURL
+        load(address)
     }
 
-    var title: String { "任务 \(id + 1)" }
-
-    func saveSettings() {
+    private func saveSettings() {
         let defaults = UserDefaults.standard
-        defaults.set(address, forKey: defaultsPrefix + "address")
-        defaults.set(interval, forKey: defaultsPrefix + "interval")
-        defaults.set(maxClicks, forKey: defaultsPrefix + "maxClicks")
-        defaults.set(mode, forKey: defaultsPrefix + "mode")
-        if let data = try? JSONEncoder().encode(points) {
-            defaults.set(data, forKey: defaultsPrefix + "points")
+        defaults.set(provinceCode, forKey: "provinceCode")
+        defaults.set(city, forKey: "city")
+        defaults.set(customCity, forKey: "customCity")
+        defaults.set(numberTypeRaw, forKey: "numberTypeRaw")
+        defaults.set(prefix, forKey: "prefix")
+        defaults.set(keyword, forKey: "keyword")
+        defaults.set(includeDigits, forKey: "includeDigits")
+        defaults.set(excludeDigits, forKey: "excludeDigits")
+        defaults.set(minScore, forKey: "minScore")
+        defaults.set(exclude4, forKey: "exclude4")
+        defaults.set(scanInterval, forKey: "scanInterval")
+        defaults.set(autoChangeBatch, forKey: "autoChangeBatch")
+        defaults.set(autoReloadPage, forKey: "autoReloadPage")
+        defaults.set(stopOnHit, forKey: "stopOnHit")
+        defaults.set(autoLocateOnHit, forKey: "autoLocateOnHit")
+        defaults.set(autoFavoriteOnHit, forKey: "autoFavoriteOnHit")
+        defaults.set(notifyOnHit, forKey: "notifyOnHit")
+        defaults.set(desktopMode, forKey: "desktopMode")
+    }
+
+    func matchesFilters(_ number: String) -> Bool {
+        guard NumberAnalyzer.matchesType(number, type: numberType) else { return false }
+        if prefix != "全部号段", !number.hasPrefix(prefix) { return false }
+        let key = NumberAnalyzer.digitsOnly(keyword)
+        if !key.isEmpty, !number.contains(key) { return false }
+        for digit in NumberAnalyzer.digitsOnly(includeDigits) {
+            if !number.contains(digit) { return false }
+        }
+        for digit in NumberAnalyzer.digitsOnly(excludeDigits) {
+            if number.contains(digit) { return false }
+        }
+        if exclude4, number.contains("4") { return false }
+        if NumberAnalyzer.score(for: number) < Int(minScore) { return false }
+        return true
+    }
+
+    // MARK: 网页导航
+
+    func applyUserAgent() {
+        if desktopMode {
+            webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+        } else {
+            webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         }
     }
 
-    func clearHistory() {
-        history.removeAll()
-        UserDefaults.standard.removeObject(forKey: defaultsPrefix + "history")
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let url = webView.url?.absoluteString, url.hasPrefix("http") else { return }
-        let item = HistoryItem(url: url, title: webView.title ?? url, date: Date())
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if self.history.first?.url == url {
-                self.history[0] = item
-            } else {
-                self.history.insert(item, at: 0)
-            }
-            if self.history.count > 100 {
-                self.history = Array(self.history.prefix(100))
-            }
-            if let data = try? JSONEncoder().encode(self.history) {
-                UserDefaults.standard.set(data, forKey: self.defaultsPrefix + "history")
-            }
-            self.address = url
-            self.saveSettings()
-        }
-    }
-
-    func loadPage() {
-        stop()
-        var value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+    func load(_ rawValue: String) {
+        var value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
-        if !value.lowercased().hasPrefix("http://") && !value.lowercased().hasPrefix("https://") {
+        if !value.lowercased().hasPrefix("http://"), !value.lowercased().hasPrefix("https://") {
             value = "https://" + value
         }
         guard let url = URL(string: value) else {
-            status = "网页地址不正确。"
+            status = "网址不正确。"
             return
         }
         address = value
-        saveSettings()
         webView.load(URLRequest(url: url))
-        status = "正在打开网页…"
+        status = "正在打开官方页面…"
     }
 
-    func reload() {
+    func openOfficialHome() {
+        selectedTab = 1
+        load(province.homeURL)
+        status = "已打开\(province.name)移动官方站。请进入“选号入网/188靓号”，选好\(effectiveCity)后开始扫号。"
+    }
+
+    func reloadPage() {
         if webView.url == nil {
-            loadPage()
+            load(address)
         } else {
             webView.reloadFromOrigin()
         }
-        status = "正在刷新网页…"
+        status = "正在刷新官方页面…"
     }
 
-    func addPoint(at location: CGPoint, in size: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
-        let point = CGPoint(
-            x: min(max(location.x / size.width, 0), 1),
-            y: min(max(location.y / size.height, 0), 1)
-        )
-        if points.count == 1 && points[0] == CGPoint(x: 0.5, y: 0.5) {
-            points = [point]
-        } else {
-            points.append(point)
-        }
-        saveSettings()
-        status = "已设置 \(points.count) 个点位。"
-    }
-
-    func clearPoints() {
-        points.removeAll()
-        saveSettings()
-        status = "点位已清除。"
-    }
-
-    func centerPoint() {
-        points = [CGPoint(x: 0.5, y: 0.5)]
-        saveSettings()
-        status = "已恢复为中心点。"
-    }
-
-    func start() {
-        guard !running else { return }
-        guard !points.isEmpty else {
-            status = "请先添加至少一个点位。"
-            return
-        }
-        saveSettings()
-        editingPoints = false
-        clicks = 0
-        running = true
-        status = "正在连点。"
-
-        let normalized = points.map { ["x": Double($0.x), "y": Double($0.y)] }
-        let script = "window.__tapTipStart && window.__tapTipStart(\(json(normalized)), \(max(0.01, interval)), \(maxClicks), '\(mode)');"
-        webView.evaluateJavaScript(script) { [weak self] _, error in
-            if error != nil {
-                self?.running = false
-                self?.status = "启动失败：请等网页加载完成后再试。"
-            }
-        }
-    }
-
-    func stop() {
-        let wasRunning = running
-        running = false
-        webView.evaluateJavaScript("window.__tapTipStop && window.__tapTipStop();")
-        if wasRunning {
-            status = "已停止，共点击 \(clicks) 次。"
-        }
-    }
-
-    private func json(_ value: [[String: Double]]) -> String {
-        guard
-            let data = try? JSONSerialization.data(withJSONObject: value),
-            let text = String(data: data, encoding: .utf8)
-        else {
-            return "[]"
-        }
-        return text
-    }
-
-    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        guard editingPoints else { return }
-        addPoint(at: gesture.location(in: webView), in: webView.bounds.size)
-    }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldReceive touch: UITouch
-    ) -> Bool {
-        editingPoints
-    }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        true
-    }
-
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {
-        guard
-            let body = message.body as? [String: Any],
-            let type = body["type"] as? String
-        else {
-            return
-        }
-        let count = (body["count"] as? NSNumber)?.intValue ?? 0
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.clicks = count
-            if type == "finished" {
-                self.running = false
-                self.status = "已完成，共点击 \(count) 次。"
+            self.address = webView.url?.absoluteString ?? self.address
+            self.pageTitle = webView.title ?? ""
+            self.canGoBack = webView.canGoBack
+            self.canGoForward = webView.canGoForward
+        }
+    }
+
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(),
+           !["http", "https", "about", "data", "blob"].contains(scheme) {
+            // 支付等外部 App 跳转（支付宝/微信等）交给系统打开。
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func clearWebsiteData() {
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: Date(timeIntervalSince1970: 0)) { [weak self] in
+            DispatchQueue.main.async {
+                self?.status = "已清除官方站登录状态和 Cookie。"
+                self?.reloadPage()
             }
         }
     }
 
-    private static let script = #"""
-    (function() {
-      window.__tapTipTimer = null;
+    // MARK: 扫号
 
-      function post(type, count) {
-        try {
-          window.webkit.messageHandlers.tapTip.postMessage({type: type, count: count});
-        } catch (e) {}
-      }
-
-      window.__tapTipStop = function() {
-        if (window.__tapTipTimer) {
-          clearInterval(window.__tapTipTimer);
-          window.__tapTipTimer = null;
+    func startScanning() {
+        guard !isScanning else { return }
+        if notifyOnHit {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         }
-      };
+        isScanning = true
+        scanCount = 0
+        seenMatched = Set(matchedResults)
+        status = "扫号中：每 \(formatInterval(scanInterval)) 扫一次，地区 \(province.name)·\(effectiveCity)，类型 \(numberType.rawValue)。"
+        scanOnce()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: max(scanInterval, 0.5), repeats: true) { [weak self] _ in
+            self?.scanOnce()
+        }
+    }
 
-      window.__tapTipStart = function(points, interval, limit, mode) {
-        window.__tapTipStop();
-        if (!points || points.length === 0) return;
+    func stopScanning(reason: String? = nil) {
+        timer?.invalidate()
+        timer = nil
+        isScanning = false
+        if let reason {
+            status = reason
+        }
+    }
 
-        let count = 0;
-        let index = 0;
+    func formatInterval(_ value: Double) -> String {
+        if value == floor(value) {
+            return "\(Int(value)) 秒"
+        }
+        return String(format: "%.2f 秒", value)
+    }
 
-        function dispatch(el, type, x, y) {
-          let event;
-          try {
-            if (type.startsWith('pointer') && window.PointerEvent) {
-              event = new PointerEvent(type, {
-                bubbles: true,
-                cancelable: true,
-                clientX: x,
-                clientY: y,
-                view: window,
-                pointerId: 1,
-                pointerType: 'touch',
-                isPrimary: true
-              });
+    func scanOnce() {
+        guard !scanInProgress else { return }
+        if autoReloadPage, isScanning {
+            scanInProgress = true
+            webView.reload()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self else { return }
+                self.scanInProgress = false
+                self.scanDOM()
+            }
+        } else {
+            scanDOM()
+        }
+    }
+
+    private func scanDOM() {
+        guard !scanInProgress else { return }
+        scanInProgress = true
+        webView.evaluateJavaScript(Self.scanScript) { [weak self] value, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.scanInProgress = false
+                if let error {
+                    self.status = "扫号失败：\(error.localizedDescription)。请确认已进入官方选号页。"
+                    return
+                }
+                var found: [String] = []
+                if let json = value as? String,
+                   let data = json.data(using: .utf8),
+                   let decoded = try? JSONDecoder().decode([String].self, from: data) {
+                    found = decoded.filter { NumberAnalyzer.isValidMobile($0) }
+                }
+                self.handleFound(found)
+            }
+        }
+    }
+
+    private func handleFound(_ found: [String]) {
+        scanCount += 1
+        lastScanDate = Date()
+        if !found.isEmpty {
+            var merged = found
+            for number in results where !merged.contains(number) {
+                merged.append(number)
+            }
+            results = Array(merged.prefix(500))
+            UserDefaults.standard.set(results, forKey: "lastResults")
+        }
+
+        let matched = matchedResults
+        let newMatched = matched.filter { !seenMatched.contains($0) }
+        seenMatched.formUnion(matched)
+
+        if let hit = newMatched.first {
+            if autoFavoriteOnHit {
+                for number in newMatched where !favorites.contains(number) {
+                    favorites.insert(number, at: 0)
+                }
+                saveFavorites()
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if notifyOnHit {
+                sendHitNotification(number: hit, count: newMatched.count)
+            }
+            selectedNumber = hit
+            let message = "命中 \(newMatched.count) 个号码：\(NumberAnalyzer.formatted(hit))（\(NumberAnalyzer.tags(for: hit).joined(separator: "、"))）。已收藏，可去官方页下单。"
+            if stopOnHit {
+                stopScanning(reason: message)
             } else {
-              event = new MouseEvent(type, {
-                bubbles: true,
-                cancelable: true,
-                clientX: x,
-                clientY: y,
-                view: window
-              });
+                status = message + " 继续扫号中…"
             }
-            el.dispatchEvent(event);
-          } catch (e) {}
+            if autoLocateOnHit {
+                selectedTab = 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    self?.locateNumber(hit, clickBuy: false)
+                }
+            }
+            return
         }
 
-        function fire(point) {
-          if (limit > 0 && count >= limit) return false;
-          const x = point.x * window.innerWidth;
-          const y = point.y * window.innerHeight;
-          const el = document.elementFromPoint(x, y);
-          if (!el) return false;
+        if found.isEmpty {
+            status = "第 \(scanCount) 次扫号：本页未扫到号码。请先在官方页进入“选号入网/188靓号”并选好地区。"
+        } else {
+            status = "第 \(scanCount) 次扫号：本页 \(found.count) 个号码，累计 \(results.count) 个，命中条件 \(matched.count) 个。"
+        }
 
-          if (typeof el.focus === 'function') {
-            try { el.focus({preventScroll: true}); } catch (e) {}
+        if isScanning, autoChangeBatch {
+            clickChangeBatch()
+        }
+    }
+
+    private func sendHitNotification(number: String, count: Int) {
+        let content = UNMutableNotificationContent()
+        content.title = "扫号命中"
+        content.body = "命中 \(count) 个号码：\(NumberAnalyzer.formatted(number))，打开 App 去官方页下单。"
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    func importNumbers(from text: String) {
+        let found = NumberAnalyzer.extractNumbers(from: text)
+        guard !found.isEmpty else {
+            status = "没有识别到 11 位手机号。"
+            return
+        }
+        var merged = found
+        for number in results where !merged.contains(number) {
+            merged.append(number)
+        }
+        results = Array(merged.prefix(500))
+        UserDefaults.standard.set(results, forKey: "lastResults")
+        status = "已导入 \(found.count) 个号码，命中条件 \(matchedResults.count) 个。"
+    }
+
+    func clearResults() {
+        results = []
+        seenMatched = []
+        UserDefaults.standard.removeObject(forKey: "lastResults")
+        status = "已清空扫号结果。"
+    }
+
+    // MARK: 收藏与下单定位
+
+    func toggleFavorite(_ number: String) {
+        if favorites.contains(number) {
+            favorites.removeAll { $0 == number }
+        } else {
+            favorites.insert(number, at: 0)
+        }
+        saveFavorites()
+    }
+
+    private func saveFavorites() {
+        UserDefaults.standard.set(favorites, forKey: "favorites")
+    }
+
+    func copyNumber(_ number: String) {
+        UIPasteboard.general.string = number
+        status = "已复制号码 \(NumberAnalyzer.formatted(number))。"
+    }
+
+    func requestOrder(_ number: String) {
+        pendingOrderNumber = number
+    }
+
+    func confirmOrder() {
+        guard let number = pendingOrderNumber else { return }
+        pendingOrderNumber = nil
+        selectedNumber = number
+        selectedTab = 1
+        status = "正在官方页定位 \(NumberAnalyzer.formatted(number)) 的购买入口…验证码、实名和支付请在官方页本人完成。"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.locateNumber(number, clickBuy: true)
+        }
+    }
+
+    func locateNumber(_ number: String, clickBuy: Bool) {
+        let script = Self.locateScript(number: number, clickBuy: clickBuy)
+        webView.evaluateJavaScript(script) { [weak self] value, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let result = value as? String ?? ""
+                switch result {
+                case "clicked":
+                    self.status = "已点击官方页的购买入口。请按官方流程选套餐、填入网/配送信息并提交订单。"
+                case "located":
+                    self.status = clickBuy
+                        ? "已定位并高亮号码，但没找到旁边的购买按钮，请直接点页面上的“购买/立即购买”。"
+                        : "已定位并高亮命中号码。确认无误后点“去下单”。"
+                default:
+                    self.status = "当前官方页没找到该号码，可能已被选走或页面已换批。请重新扫号或在官方页搜索后四位 \(NumberAnalyzer.tail(number, 4))。"
+                }
+            }
+        }
+    }
+
+    func openNumberEntry() {
+        selectedTab = 1
+        clickByTexts(["选号入网", "188靓号", "普通号码", "号码旗舰店", "选号"],
+                     success: "已尝试进入官方选号入口。若页面没跳转，请手动点“选号入网”。",
+                     failure: "当前页没找到“选号入网”入口，请在官方首页手动进入。")
+    }
+
+    func locateCity() {
+        selectedTab = 1
+        clickByTexts([effectiveCity],
+                     success: "已尝试在官方页选择地区：\(effectiveCity)。请确认页面地区无误。",
+                     failure: "当前页没找到“\(effectiveCity)”选项，请在官方页手动选择地区。")
+    }
+
+    private func clickChangeBatch() {
+        let script = Self.clickTextScript(texts: ["换一批", "换一换", "刷新号码", "刷新", "下一页", "更多号码"])
+        webView.evaluateJavaScript(script) { _, _ in }
+    }
+
+    private func clickByTexts(_ texts: [String], success: String, failure: String) {
+        let script = Self.clickTextScript(texts: texts)
+        webView.evaluateJavaScript(script) { [weak self] value, _ in
+            DispatchQueue.main.async {
+                let clicked = (value as? String) ?? ""
+                self?.status = clicked.isEmpty ? failure : success
+            }
+        }
+    }
+
+    // MARK: 注入脚本（只读扫描 + 高亮定位，不绕过验证码、不自动提交订单）
+
+    private static func jsLiteral(_ value: String) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: [value]),
+           let json = String(data: data, encoding: .utf8) {
+            return String(json.dropFirst().dropLast())
+        }
+        return "\"\""
+    }
+
+    static let scanScript = """
+    (function(){
+      var texts=[];
+      if(document.body){texts.push(document.body.innerText||'');}
+      var nodes=document.querySelectorAll('[data-number],[data-phone],[data-mobile],[title]');
+      for(var i=0;i<nodes.length;i++){
+        var n=nodes[i];
+        texts.push(n.getAttribute('data-number')||'');
+        texts.push(n.getAttribute('data-phone')||'');
+        texts.push(n.getAttribute('data-mobile')||'');
+        texts.push(n.getAttribute('title')||'');
+      }
+      var text=texts.join('\\n');
+      var re=/1[3-9](?:[\\s\\-]?\\d){9}/g;
+      var matched=text.match(re)||[];
+      var seen={},out=[];
+      matched.forEach(function(item){
+        var number=item.replace(/\\D/g,'');
+        if(number.length===11&&!seen[number]){seen[number]=1;out.push(number);}
+      });
+      return JSON.stringify(out);
+    })()
+    """
+
+    static func clickTextScript(texts: [String]) -> String {
+        let list = texts.map { jsLiteral($0) }.joined(separator: ",")
+        return """
+        (function(){
+          var targets=[\(list)];
+          function visible(el){
+            var r=el.getBoundingClientRect();
+            var s=window.getComputedStyle(el);
+            return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';
           }
-          ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function(type) {
-            dispatch(el, type, x, y);
+          var candidates=Array.prototype.slice.call(document.querySelectorAll('a,button,li,span,div,input'));
+          for(var t=0;t<targets.length;t++){
+            var best=null,bestLength=100000;
+            candidates.forEach(function(el){
+              if(!visible(el))return;
+              var text=(el.innerText||el.value||el.textContent||'').replace(/\\s+/g,'');
+              if(text.indexOf(targets[t])>=0&&text.length<bestLength){
+                best=el;bestLength=text.length;
+              }
+            });
+            if(best){
+              best.scrollIntoView({block:'center'});
+              best.style.outline='3px solid #ff3b30';
+              best.click();
+              return targets[t];
+            }
+          }
+          return '';
+        })()
+        """
+    }
+
+    static func locateScript(number: String, clickBuy: Bool) -> String {
+        let formatted = NumberAnalyzer.formatted(number)
+        return """
+        (function(){
+          var number=\(jsLiteral(number));
+          var formatted=\(jsLiteral(formatted));
+          var dashed=number.slice(0,3)+'-'+number.slice(3,7)+'-'+number.slice(7);
+          function visible(el){
+            var r=el.getBoundingClientRect();
+            var s=window.getComputedStyle(el);
+            return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';
+          }
+          function containsNumber(el){
+            var text=(el.innerText||el.textContent||'').replace(/\\s+/g,' ');
+            return text.indexOf(number)>=0||text.indexOf(formatted)>=0||text.indexOf(dashed)>=0;
+          }
+          var all=Array.prototype.slice.call(document.querySelectorAll('a,button,li,span,div,td,p'));
+          var matches=all.filter(function(el){return visible(el)&&containsNumber(el);});
+          if(!matches.length)return 'notfound';
+          matches.sort(function(a,b){
+            return (a.innerText||'').length-(b.innerText||'').length;
           });
-          count += 1;
-          if (count % 10 === 0) post('count', count);
-          return true;
-        }
-
-        function tick() {
-          if (mode === '单点') {
-            fire(points[0]);
-          } else if (mode === '同时') {
-            for (const point of points) {
-              if (!fire(point)) break;
+          var target=matches[0];
+          target.scrollIntoView({block:'center'});
+          target.style.outline='4px solid #ff3b30';
+          target.style.backgroundColor='rgba(255,59,48,0.12)';
+          if(!\(clickBuy ? "true" : "false"))return 'located';
+          var buyWords=['立即购买','立即办理','购买','预约','选号','办理','下单'];
+          var node=target;
+          for(var depth=0;depth<7&&node;depth++){
+            var buttons=Array.prototype.slice.call(node.querySelectorAll('a,button,input'));
+            for(var i=0;i<buttons.length;i++){
+              var btn=buttons[i];
+              if(!visible(btn))continue;
+              var text=(btn.innerText||btn.value||btn.textContent||'').replace(/\\s+/g,'');
+              for(var w=0;w<buyWords.length;w++){
+                if(text.indexOf(buyWords[w])>=0){
+                  btn.scrollIntoView({block:'center'});
+                  btn.style.outline='4px solid #34c759';
+                  btn.click();
+                  return 'clicked';
+                }
+              }
             }
-          } else if (mode === '随机') {
-            fire(points[Math.floor(Math.random() * points.length)]);
-          } else {
-            fire(points[index % points.length]);
-            index += 1;
+            node=node.parentElement;
           }
-
-          if (limit > 0 && count >= limit) {
-            window.__tapTipStop();
-            post('finished', count);
-          }
-        }
-
-        window.__tapTipTimer = setInterval(tick, Math.max(10, interval * 1000));
-      };
-    })();
-    """#
-}
-
-private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
-    weak var delegate: WKScriptMessageHandler?
-
-    init(delegate: WKScriptMessageHandler) {
-        self.delegate = delegate
-    }
-
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {
-        delegate?.userContentController(userContentController, didReceive: message)
+          return 'located';
+        })()
+        """
     }
 }
 
-// MARK: - Web view wrapper (reuses the session's own WKWebView)
+// MARK: - 界面
 
-struct BrowserView: UIViewRepresentable {
-    let session: ClickSession
-
-    func makeUIView(context: Context) -> WKWebView {
-        session.webView
-    }
-
+struct WebViewRepresentable: UIViewRepresentable {
+    let webView: WKWebView
+    func makeUIView(context: Context) -> WKWebView { webView }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
-// MARK: - Point markers
-
-struct PointMarkers: View {
-    let points: [CGPoint]
-    var markerSize: CGFloat = 30
-
-    var body: some View {
-        GeometryReader { geometry in
-            ForEach(Array(points.enumerated()), id: \.offset) { index, point in
-                ZStack {
-                    Circle()
-                        .fill(Color.red.opacity(0.85))
-                        .frame(width: markerSize, height: markerSize)
-                    Circle()
-                        .stroke(Color.white, lineWidth: 2)
-                        .frame(width: markerSize, height: markerSize)
-                    Text("\(index + 1)")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.white)
-                }
-                .position(
-                    x: point.x * geometry.size.width,
-                    y: point.y * geometry.size.height
-                )
-            }
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-// MARK: - One panel in the 2x2 grid
-
-struct SessionPanel: View {
-    @ObservedObject var session: ClickSession
-    var isExpandedElsewhere: Bool
-    var onExpand: () -> Void
-
-    var body: some View {
-        VStack(spacing: 2) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(session.running ? Color.green : Color.gray.opacity(0.5))
-                    .frame(width: 9, height: 9)
-                Text(session.title)
-                    .font(.subheadline.bold())
-                Text("\(session.clicks) 次")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                Spacer()
-                Button {
-                    session.running ? session.stop() : session.start()
-                } label: {
-                    Image(systemName: session.running ? "stop.fill" : "play.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(session.running ? .red : .green)
-                .controlSize(.small)
-                .disabled(session.points.isEmpty)
-                .accessibilityLabel(session.running ? "停止\(session.title)" : "开始\(session.title)")
-
-                Button {
-                    onExpand()
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .accessibilityLabel("放大\(session.title)设置")
-            }
-
-            ZStack {
-                if isExpandedElsewhere {
-                    Color.secondary.opacity(0.12)
-                    Text("正在放大设置")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    BrowserView(session: session)
-                    if session.editingPoints { PointMarkers(points: session.points, markerSize: 16) }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.secondary.opacity(0.35), lineWidth: 1)
-            )
-        }
-        .padding(2)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-}
-
-// MARK: - Full-size editor for one session
-
-struct SessionEditor: View {
-    @ObservedObject var session: ClickSession
-    var onClose: () -> Void
-    @State private var showSettings = true
-    @State private var showHistory = false
-
-    var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Text(session.title)
-                    .font(.headline)
-                Circle()
-                    .fill(session.running ? Color.green : Color.gray.opacity(0.5))
-                    .frame(width: 9, height: 9)
-                Spacer()
-                Button(showSettings ? "隐藏设置" : "显示设置") { showSettings.toggle() }
-                    .buttonStyle(.bordered)
-                Button("返回四宫格") { onClose() }
-                    .buttonStyle(.bordered)
-            }
-            .padding(.horizontal)
-
-            HStack(spacing: 8) {
-                TextField("输入网页地址", text: $session.address)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { session.loadPage() }
-
-                Button("打开") { session.loadPage() }
-                    .buttonStyle(.borderedProminent)
-
-                Button {
-                    session.reload()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("刷新网页")
-
-                Button {
-                    showHistory = true
-                } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("浏览记录")
-            }
-            .padding(.horizontal)
-
-            Picker("操作方式", selection: $session.editingPoints) {
-                Text("添加点位").tag(true)
-                Text("操作网页").tag(false)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
-
-            ZStack(alignment: .topLeading) {
-                BrowserView(session: session)
-                if session.editingPoints {
-                    PointMarkers(points: session.points, markerSize: 24)
-                }
-
-            }
-
-            if showSettings {
-            Form {
-                Picker("点击模式", selection: $session.mode) {
-                    ForEach(session.modes, id: \.self) { Text($0) }
-                }
-                .disabled(session.running)
-
-                HStack {
-                    Text("间隔")
-                    Slider(value: $session.interval, in: 0.01...10, step: 0.01)
-                        .disabled(session.running)
-                    Text(String(format: "%.2fs", session.interval))
-                        .monospacedDigit()
-                        .frame(width: 48, alignment: .trailing)
-                }
-
-                HStack {
-                    Text("快速间隔")
-                    Spacer()
-                    ForEach([0.01, 0.05, 0.1, 0.5, 1.0], id: \.self) { value in
-                        Button(String(format: "%.2fs", value)) {
-                            session.interval = value
-                            session.saveSettings()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint(abs(session.interval - value) < 0.001 ? .blue : .gray)
-                    }
-                }
-                .disabled(session.running)
-
-                Stepper(
-                    "点击次数：\(session.maxClicks == 0 ? "不限" : "\(session.maxClicks)")",
-                    value: $session.maxClicks,
-                    in: 0...100_000,
-                    step: 10
-                )
-                .disabled(session.running)
-
-                HStack {
-                    Text("累计点击")
-                    Spacer()
-                    Text("\(session.clicks)").monospacedDigit()
-                }
-
-                Text(session.status)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-
-                HStack {
-                    Button("清除点位") { session.clearPoints() }
-                        .buttonStyle(.bordered)
-                        .disabled(session.running || session.points.isEmpty)
-
-                    Button("中心点") { session.centerPoint() }
-                        .buttonStyle(.bordered)
-                        .disabled(session.running)
-
-                    Spacer()
-
-                    Button(session.running ? "停止" : "开始") {
-                        session.running ? session.stop() : session.start()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(session.running ? .red : .green)
-                    .disabled(session.points.isEmpty)
-                }
-            }
-            .frame(height: 340)
-            }
-        }
-        .padding(.vertical, 8)
-        .background(Color(.systemBackground))
-        .sheet(isPresented: $showHistory) {
-            NavigationStack {
-                List {
-                    if session.history.isEmpty {
-                        Text("暂无浏览记录")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(session.history) { item in
-                        Button {
-                            session.address = item.url
-                            session.loadPage()
-                            showHistory = false
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title.isEmpty ? item.url : item.title)
-                                    .lineLimit(1)
-                                Text(item.url)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                }
-                .navigationTitle("\(session.title)浏览记录")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("清空") { session.clearHistory() }
-                            .disabled(session.history.isEmpty)
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("关闭") { showHistory = false }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Main view: 4 independent webpages in one interface
-
 struct ContentView: View {
-    @State private var sessions: [ClickSession] = (0..<4).map { ClickSession(index: $0) }
-    @State private var expandedID: Int?
+    @StateObject private var store = ScanStore()
+
+    var body: some View {
+        TabView(selection: $store.selectedTab) {
+            ScanTabView(store: store)
+                .tabItem { Label("扫号", systemImage: "dot.radiowaves.left.and.right") }
+                .tag(0)
+            WebTabView(store: store)
+                .tabItem { Label("官方网页", systemImage: "globe") }
+                .tag(1)
+            FavoritesTabView(store: store)
+                .tabItem { Label("收藏", systemImage: "star.fill") }
+                .tag(2)
+            HelpTabView(store: store)
+                .tabItem { Label("说明", systemImage: "questionmark.circle") }
+                .tag(3)
+        }
+        .alert("去官方页下单？",
+               isPresented: Binding(get: { store.pendingOrderNumber != nil },
+                                    set: { if !$0 { store.pendingOrderNumber = nil } })) {
+            Button("取消", role: .cancel) { store.pendingOrderNumber = nil }
+            Button("定位购买入口") { store.confirmOrder() }
+        } message: {
+            if let number = store.pendingOrderNumber {
+                Text("号码 \(NumberAnalyzer.formatted(number))，地区 \(store.province.name)·\(store.effectiveCity)。将跳转官方网页并尝试点击购买入口；套餐、验证码、实名、配送和支付请在官方页确认完成。靓号注意最低消费、预存和合约期。")
+            }
+        }
+        .sheet(isPresented: $store.showImport) {
+            ImportSheetView(store: store)
+        }
+    }
+}
+
+struct NumberRowView: View {
+    @ObservedObject var store: ScanStore
+    let number: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(NumberAnalyzer.formatted(number))
+                    .font(.system(.title3, design: .monospaced).bold())
+                Spacer()
+                Text("\(NumberAnalyzer.score(for: number))分")
+                    .font(.caption.bold())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.orange.opacity(0.18))
+                    .clipShape(Capsule())
+            }
+            Text(NumberAnalyzer.tags(for: number).joined(separator: " · "))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button {
+                    store.toggleFavorite(number)
+                } label: {
+                    Label(store.favorites.contains(number) ? "已收藏" : "收藏",
+                          systemImage: store.favorites.contains(number) ? "star.fill" : "star")
+                }
+                .buttonStyle(.bordered)
+                Button("复制") { store.copyNumber(number) }
+                    .buttonStyle(.bordered)
+                Button("定位") {
+                    store.selectedTab = 1
+                    store.locateNumber(number, clickBuy: false)
+                }
+                .buttonStyle(.bordered)
+                Button("去下单") { store.requestOrder(number) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .font(.caption)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct ScanTabView: View {
+    @ObservedObject var store: ScanStore
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                VStack(spacing: 8) {
-                    HStack(spacing: 10) {
-                        Button("全部开始") {
-                            sessions.forEach { $0.start() }
+            List {
+                Section("扫号控制") {
+                    HStack(spacing: 12) {
+                        Button {
+                            if store.isScanning {
+                                store.stopScanning(reason: "已停止扫号。")
+                            } else {
+                                store.startScanning()
+                            }
+                        } label: {
+                            Label(store.isScanning ? "停止扫号" : "开始扫号",
+                                  systemImage: store.isScanning ? "stop.circle.fill" : "play.circle.fill")
+                                .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(.green)
+                        .tint(store.isScanning ? .red : .green)
 
-                        Button("全部停止") {
-                            sessions.forEach { $0.stop() }
+                        Button {
+                            store.scanOnce()
+                        } label: {
+                            Label("扫一次", systemImage: "magnifyingglass")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
+                        .buttonStyle(.bordered)
+                    }
 
-                        Button("全部刷新") {
-                            sessions.forEach { $0.reload() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.blue)
+                    Picker("扫号间隔", selection: $store.scanInterval) {
+                        Text("0.50 秒（最快）").tag(0.5)
+                        Text("1 秒").tag(1.0)
+                        Text("1.5 秒").tag(1.5)
+                        Text("2 秒").tag(2.0)
+                        Text("3 秒").tag(3.0)
+                        Text("5 秒").tag(5.0)
+                        Text("10 秒").tag(10.0)
+                    }
+                    Toggle("扫号后自动换一批", isOn: $store.autoChangeBatch)
+                    Toggle("每轮整页刷新", isOn: $store.autoReloadPage)
+                    Toggle("命中后自动停止", isOn: $store.stopOnHit)
+                    Toggle("命中后定位号码", isOn: $store.autoLocateOnHit)
+                    Toggle("命中自动收藏", isOn: $store.autoFavoriteOnHit)
+                    Toggle("命中通知提醒", isOn: $store.notifyOnHit)
 
-                        Spacer()
-
-                        Text("4 个网页互不干涉")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(store.status)
+                            .font(.footnote)
+                        Text("已扫 \(store.scanCount) 次 · 累计号码 \(store.results.count) 个 · 命中 \(store.matchedResults.count) 个" +
+                             (store.lastScanDate.map { " · 上次 " + timeText($0) } ?? ""))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal)
+                }
 
-                    GeometryReader { geometry in
-                        let spacing: CGFloat = 4
-                        let cellWidth = (geometry.size.width - spacing) / 2
-                        let cellHeight = (geometry.size.height - spacing) / 2
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.fixed(cellWidth), spacing: spacing),
-                                GridItem(.fixed(cellWidth), spacing: spacing)
-                            ],
-                            spacing: spacing
-                        ) {
-                            ForEach(sessions) { session in
-                                SessionPanel(
-                                    session: session,
-                                    isExpandedElsewhere: expandedID == session.id,
-                                    onExpand: { expandedID = session.id }
-                                )
-                                .frame(width: cellWidth, height: cellHeight)
-                            }
+                Section("选择地区") {
+                    Picker("省份", selection: $store.provinceCode) {
+                        ForEach(allProvinces) { province in
+                            Text(province.name).tag(province.code)
                         }
                     }
-                    .padding(.horizontal, 4)
+                    .onChange(of: store.provinceCode) { _, _ in
+                        if !store.province.cities.contains(store.city) {
+                            store.city = store.province.cities.first ?? ""
+                        }
+                    }
+                    Picker("城市", selection: $store.city) {
+                        ForEach(store.province.cities, id: \.self) { city in
+                            Text(city).tag(city)
+                        }
+                    }
+                    TextField("自定义城市（可选，填了优先）", text: $store.customCity)
+                    Button {
+                        store.openOfficialHome()
+                    } label: {
+                        Label("打开\(store.province.name)移动官方站", systemImage: "safari")
+                    }
+                    HStack {
+                        Button("进入选号入口") { store.openNumberEntry() }
+                            .buttonStyle(.bordered)
+                        Button("定位地区") { store.locateCity() }
+                            .buttonStyle(.bordered)
+                    }
                 }
 
-                if let expandedID,
-                   let session = sessions.first(where: { $0.id == expandedID }) {
-                    SessionEditor(session: session) {
-                        self.expandedID = nil
+                Section("号码类型") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
+                        ForEach(NumberType.allCases) { type in
+                            Button(type.rawValue) {
+                                store.numberTypeRaw = type.rawValue
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(store.numberTypeRaw == type.rawValue ? .blue : .gray)
+                            .font(.caption)
+                        }
                     }
-                    .transition(.opacity)
+                    Picker("号段", selection: $store.prefix) {
+                        ForEach(mobilePrefixes, id: \.self) { prefix in
+                            Text(prefix).tag(prefix)
+                        }
+                    }
+                    TextField("包含数字/尾号（如 6688）", text: $store.keyword)
+                        .keyboardType(.numberPad)
+                    TextField("必须包含的数字（如 68）", text: $store.includeDigits)
+                        .keyboardType(.numberPad)
+                    TextField("排除的数字（如 4）", text: $store.excludeDigits)
+                        .keyboardType(.numberPad)
+                    Toggle("不含 4", isOn: $store.exclude4)
+                    HStack {
+                        Text("最低评分 \(Int(store.minScore))")
+                        Slider(value: $store.minScore, in: 0...100, step: 5)
+                    }
+                    Text("提示：类型选“全部号码”且不设其他条件时，扫到任意号码都会算命中。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("命中号码（\(store.matchedResults.count)）") {
+                    if store.matchedResults.isEmpty {
+                        Text("暂无命中。打开官方选号页后点“开始扫号”，默认每 1 秒扫一次，最快可调到 0.50 秒。")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.matchedResults, id: \.self) { number in
+                            NumberRowView(store: store, number: number)
+                        }
+                    }
+                }
+
+                Section("全部扫到号码（\(store.results.count)）") {
+                    HStack {
+                        Button("导入号码") { store.showImport = true }
+                            .buttonStyle(.bordered)
+                        Button("清空结果", role: .destructive) { store.clearResults() }
+                            .buttonStyle(.bordered)
+                    }
+                    ForEach(store.results.prefix(100), id: \.self) { number in
+                        NumberRowView(store: store, number: number)
+                    }
                 }
             }
-            .navigationTitle("免费连点器")
+            .navigationTitle("中国移动扫号")
+        }
+    }
+
+    private func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: date)
+    }
+}
+
+struct WebTabView: View {
+    @ObservedObject var store: ScanStore
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Button { store.webView.goBack() } label: { Image(systemName: "chevron.left") }
+                        .disabled(!store.canGoBack)
+                    Button { store.webView.goForward() } label: { Image(systemName: "chevron.right") }
+                        .disabled(!store.canGoForward)
+                    TextField("官方网址", text: $store.address)
+                        .textFieldStyle(.roundedBorder)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .onSubmit { store.load(store.address) }
+                    Button { store.reloadPage() } label: { Image(systemName: "arrow.clockwise") }
+                }
+                .padding(8)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button(store.isScanning ? "停止扫号" : "开始扫号（\(store.formatInterval(store.scanInterval))）") {
+                            if store.isScanning {
+                                store.stopScanning(reason: "已停止扫号。")
+                            } else {
+                                store.startScanning()
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(store.isScanning ? .red : .green)
+                        Button("扫一次") { store.scanOnce() }
+                            .buttonStyle(.bordered)
+                        Button("选号入口") { store.openNumberEntry() }
+                            .buttonStyle(.bordered)
+                        Button("定位地区") { store.locateCity() }
+                            .buttonStyle(.bordered)
+                        Button("官方首页") { store.openOfficialHome() }
+                            .buttonStyle(.bordered)
+                        Button(store.desktopMode ? "手机版" : "电脑版") {
+                            store.desktopMode.toggle()
+                            store.applyUserAgent()
+                            store.reloadPage()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                }
+
+                WebViewRepresentable(webView: store.webView)
+
+                Text(store.status)
+                    .font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(Color.secondary.opacity(0.08))
+            }
+            .navigationTitle(store.pageTitle.isEmpty ? "官方网页" : store.pageTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .onDisappear {
-                sessions.forEach { $0.stop() }
+        }
+    }
+}
+
+struct FavoritesTabView: View {
+    @ObservedObject var store: ScanStore
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if store.favorites.isEmpty {
+                    Text("暂无收藏。扫号命中后会自动收藏，也可在结果里点“收藏”。")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.favorites, id: \.self) { number in
+                        NumberRowView(store: store, number: number)
+                    }
+                    .onDelete { offsets in
+                        let numbers = offsets.map { store.favorites[$0] }
+                        for number in numbers {
+                            store.toggleFavorite(number)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("收藏号码")
+        }
+    }
+}
+
+struct HelpTabView: View {
+    @ObservedObject var store: ScanStore
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("扫号用法") {
+                    Text("1. 在“扫号”页选择省份、城市和号码类型。")
+                    Text("2. 点“打开官方站”，在官方网页进入“选号入网”或“188靓号”，确认地区无误；需要登录时在官方页登录，登录状态会保留。")
+                    Text("3. 点“开始扫号”，默认每 1 秒扫描一次当前官方页号码（间隔可调，最快 0.50 秒）；开启“扫号后自动换一批”时，每轮会尝试点击官方页的换一批/刷新号码。")
+                    Text("4. 命中后自动收藏、提醒并高亮定位号码。点“去下单”后，在官方页选套餐、填入网/配送信息、提交订单并支付。")
+                }
+                Section("自助下单提醒") {
+                    Text("本 App 不是中国移动官方应用，只打开 10086.cn 官方网站辅助扫号和定位下单入口。")
+                    Text("验证码、实名认证、协议确认和支付必须由你本人在官方页完成；App 不绕过验证码，也不自动提交订单或支付。")
+                    Text("靓号通常有最低消费、预存话费和合约期，下单前请看清官方页规则。号码是否可下单以官方页实时结果为准。")
+                    Text("扫号太频繁可能触发官方风控或验证码；如页面异常，请停止扫号、手动刷新，或把间隔调大。")
+                }
+                Section("数据与登录") {
+                    Text("收藏、扫号结果和筛选条件保存在本机。官方站 Cookie 保存在本机网页数据中，不保存身份证和支付信息。")
+                    Button("清除官方站登录状态", role: .destructive) {
+                        store.clearWebsiteData()
+                    }
+                }
+                Section("版本") {
+                    Text("中国移动扫号 1.0 · 扫号间隔默认 1 秒，最快 0.50 秒")
+                }
+            }
+            .navigationTitle("使用说明")
+        }
+    }
+}
+
+struct ImportSheetView: View {
+    @ObservedObject var store: ScanStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("粘贴一批号码，App 会识别 11 位手机号并按当前条件筛选。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $text)
+                    .frame(minHeight: 220)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
+                Button("导入并筛选") {
+                    store.importNumbers(from: text)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("导入号码")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
             }
         }
     }

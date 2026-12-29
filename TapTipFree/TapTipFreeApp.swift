@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct TapTipFreeApp: App {
+struct CMNumberPickerApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
