@@ -248,6 +248,11 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
     @Published var searchMode: String { didSet { saveSettings() } }
     @Published var preFeeRange: String { didSet { saveSettings() } }
     @Published var lowConsumRange: String { didSet { saveSettings() } }
+    /// 自动删除分数低于最低评分的号码（收藏的号码保留）。
+    @Published var removeLowScore: Bool { didSet { saveSettings() } }
+    /// 全省归属扫号：轮流切换省内各地市扫号。
+    @Published var provinceWide: Bool { didSet { saveSettings() } }
+    @Published var currentScanCity = ""
     /// 号码在抓包页面上显示的附加信息（预存/保底/吉祥号等）。
     @Published var numberInfo: [String: String] = [:]
 
@@ -283,6 +288,38 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         NumberType(rawValue: numberTypeRaw) ?? .all
     }
 
+    /// 当前扫号地市：全省模式下为轮扫到的地市，否则为所选城市。
+    var scanCity: String {
+        if provinceWide {
+            return currentScanCity.isEmpty ? (province.cities.first ?? effectiveCity) : currentScanCity
+        }
+        return effectiveCity
+    }
+
+    var regionLabel: String {
+        provinceWide ? "\(province.name)全省（当前 \(scanCity)）" : "\(province.name)·\(effectiveCity)"
+    }
+
+    /// 全省轮扫需要切换地市，间隔最快 2 秒；单地市最快 0.50 秒。
+    var effectiveScanInterval: Double {
+        provinceWide ? max(scanInterval, 2.0) : max(scanInterval, 0.5)
+    }
+
+    var lowScoreCount: Int {
+        results.filter { NumberAnalyzer.score(for: $0) < Int(minScore) && !favorites.contains($0) }.count
+    }
+
+    /// 删除分数低于最低评分的号码，收藏的号码保留。
+    func removeLowScoreNumbers() {
+        let before = results.count
+        results.removeAll { NumberAnalyzer.score(for: $0) < Int(minScore) && !favorites.contains($0) }
+        let removed = before - results.count
+        UserDefaults.standard.set(results, forKey: "lastResults")
+        status = removed > 0
+            ? "已删除 \(removed) 个低于 \(Int(minScore)) 分的号码（收藏的保留），剩余 \(results.count) 个。"
+            : "没有低于 \(Int(minScore)) 分的号码可删除。可先调高最低评分。"
+    }
+
     var matchedResults: [String] {
         results.filter { matchesFilters($0) }
             .sorted { NumberAnalyzer.score(for: $0) > NumberAnalyzer.score(for: $1) }
@@ -312,6 +349,8 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         searchMode = defaults.string(forKey: "searchMode") ?? "精确"
         preFeeRange = defaults.string(forKey: "preFeeRange") ?? "全部"
         lowConsumRange = defaults.string(forKey: "lowConsumRange") ?? "全部"
+        removeLowScore = defaults.bool(forKey: "removeLowScore")
+        provinceWide = defaults.bool(forKey: "provinceWide")
         favorites = defaults.stringArray(forKey: "favorites") ?? []
         results = defaults.stringArray(forKey: "lastResults") ?? []
 
@@ -351,6 +390,8 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         defaults.set(searchMode, forKey: "searchMode")
         defaults.set(preFeeRange, forKey: "preFeeRange")
         defaults.set(lowConsumRange, forKey: "lowConsumRange")
+        defaults.set(removeLowScore, forKey: "removeLowScore")
+        defaults.set(provinceWide, forKey: "provinceWide")
     }
 
     func matchesFilters(_ number: String) -> Bool {
@@ -425,7 +466,7 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         case .no4: typeLabels = ["不含4", "无4"]
         }
         let script = Self.applyFiltersScript(
-            city: effectiveCity,
+            city: scanCity,
             typeLabels: typeLabels,
             searchMode: searchMode,
             keyword: NumberAnalyzer.digitsOnly(keyword),
@@ -501,10 +542,10 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         isScanning = true
         scanCount = 0
         seenMatched = Set(matchedResults)
-        status = "扫号中：每 \(formatInterval(scanInterval)) 扫一次，地区 \(province.name)·\(effectiveCity)，类型 \(numberType.rawValue)。"
+        status = "扫号中：每 \(formatInterval(effectiveScanInterval)) 扫一次，地区 \(regionLabel)，类型 \(numberType.rawValue)。"
         scanOnce()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: max(scanInterval, 0.5), repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: effectiveScanInterval, repeats: true) { [weak self] _ in
             self?.scanOnce()
         }
     }
@@ -575,6 +616,9 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
             for number in results where !merged.contains(number) {
                 merged.append(number)
             }
+            if removeLowScore {
+                merged.removeAll { NumberAnalyzer.score(for: $0) < Int(minScore) && !favorites.contains($0) }
+            }
             results = Array(merged.prefix(500))
             UserDefaults.standard.set(results, forKey: "lastResults")
         }
@@ -639,6 +683,9 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         var merged = found
         for number in results where !merged.contains(number) {
             merged.append(number)
+        }
+        if removeLowScore {
+            merged.removeAll { NumberAnalyzer.score(for: $0) < Int(minScore) && !favorites.contains($0) }
         }
         results = Array(merged.prefix(500))
         UserDefaults.standard.set(results, forKey: "lastResults")
@@ -722,6 +769,20 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     private func clickChangeBatch() {
+        // 全省归属扫号：轮流切换省内地市，再重新搜索。
+        if provinceWide {
+            let cities = province.cities
+            guard !cities.isEmpty else { return }
+            let currentIndex = cities.firstIndex(of: scanCity) ?? -1
+            let nextCity = cities[(currentIndex + 1) % cities.count]
+            currentScanCity = nextCity
+            let script = Self.switchCityScript(city: nextCity)
+            webView.evaluateJavaScript(script) { [weak self] _, _ in
+                guard let self, self.isScanning else { return }
+                self.status = "全省轮扫中：已切换到 \(nextCity)，继续扫号…"
+            }
+            return
+        }
         // 抓包页面靠点击“搜索”重新调用 initNums 刷号码；其他页面找换一批类按钮。
         let script = """
         (function(){
@@ -737,6 +798,37 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
                 self?.webView.evaluateJavaScript(fallback) { _, _ in }
             }
         }
+    }
+
+    static func switchCityScript(city: String) -> String {
+        return """
+        (function(){
+          var city=\(jsLiteral(city));
+          function clickText(selector,text){
+            var items=Array.prototype.slice.call(document.querySelectorAll(selector));
+            for(var i=0;i<items.length;i++){
+              var t=(items[i].innerText||items[i].textContent||'').replace(/\s+/g,'');
+              if(t===text||t.indexOf(text)>=0){items[i].click();return true;}
+            }
+            return false;
+          }
+          var district=document.querySelector('.changeDistrict');
+          if(district){district.click();}
+          setTimeout(function(){
+            // 页面若有“全省/全部地区”选项优先选它，否则选轮扫地市。
+            if(!clickText('#Address_div li','全省')&&!clickText('#Address_div li','全部地区')){
+              clickText('#Address_div li',city);
+            }
+            var confirm=document.querySelector('#cityRegion');
+            if(confirm){confirm.click();}
+            setTimeout(function(){
+              var searchBtn=document.querySelector('.search-btn');
+              if(searchBtn){searchBtn.click();}
+            },600);
+          },500);
+          return city;
+        })()
+        """
     }
 
     private func clickByTexts(_ texts: [String], success: String, failure: String) {
@@ -1134,6 +1226,12 @@ struct ScanTabView: View {
                         }
                     }
                     TextField("自定义城市（可选，填了优先）", text: $store.customCity)
+                    Toggle("全省归属扫号（轮扫各地市）", isOn: $store.provinceWide)
+                    if store.provinceWide {
+                        Text("将轮流切换\(store.province.name)各地市扫号，当前：\(store.scanCity)。切换地市需要时间，全省模式间隔最快 2 秒。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Button {
                         store.openOfficialHome()
                     } label: {
@@ -1174,6 +1272,15 @@ struct ScanTabView: View {
                         Text("最低评分 \(Int(store.minScore))")
                         Slider(value: $store.minScore, in: 0...100, step: 5)
                     }
+                    Toggle("删除分数低的号码（低于最低评分）", isOn: $store.removeLowScore)
+                    Button(role: .destructive) {
+                        store.removeLowScoreNumbers()
+                    } label: {
+                        Label("立即删除低分号码（\(store.lowScoreCount) 个）", systemImage: "trash")
+                    }
+                    Text("开启后，扫号和导入时低于最低评分的号码会自动删除；已收藏的号码保留。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Text("提示：类型选“全部号码”且不设其他条件时，扫到任意号码都会算命中。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1333,7 +1440,7 @@ struct HelpTabView: View {
                     }
                 }
                 Section("版本") {
-                    Text("中国移动扫号 1.1 · 已对接抓包湖北靓号专区 · 扫号间隔默认 1 秒，最快 0.50 秒")
+                    Text("中国移动扫号 1.2 · 全省轮扫与低分删除 · 扫号间隔默认 1 秒，最快 0.50 秒")
                 }
             }
             .navigationTitle("使用说明")
