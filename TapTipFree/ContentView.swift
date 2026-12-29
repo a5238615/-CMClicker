@@ -144,7 +144,12 @@ final class ClickSession: NSObject, ObservableObject, Identifiable, UIGestureRec
     }
 
     func reload() {
-        webView.reload()
+        if webView.url == nil {
+            loadPage()
+        } else {
+            webView.reloadFromOrigin()
+        }
+        status = "正在刷新网页…"
     }
 
     func addPoint(at location: CGPoint, in size: CGSize) {
@@ -673,6 +678,12 @@ struct ContentView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.red)
+
+                        Button("全部刷新") {
+                            sessions.forEach { $0.reload() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
 
                         Spacer()
 
