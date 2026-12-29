@@ -213,6 +213,11 @@ enum NumberAnalyzer {
     }
 }
 
+struct ScannedNumber: Decodable {
+    let number: String
+    let info: String
+}
+
 // MARK: - 扫号状态与网页控制
 
 final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
@@ -239,6 +244,12 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
     @Published var autoFavoriteOnHit: Bool { didSet { saveSettings() } }
     @Published var notifyOnHit: Bool { didSet { saveSettings() } }
     @Published var desktopMode: Bool { didSet { saveSettings() } }
+    /// 抓包页面（湖北靓号专区）搜索模式：精确 / 模糊。
+    @Published var searchMode: String { didSet { saveSettings() } }
+    @Published var preFeeRange: String { didSet { saveSettings() } }
+    @Published var lowConsumRange: String { didSet { saveSettings() } }
+    /// 号码在抓包页面上显示的附加信息（预存/保底/吉祥号等）。
+    @Published var numberInfo: [String: String] = [:]
 
     @Published var isScanning = false
     @Published var scanCount = 0
@@ -298,6 +309,9 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         autoFavoriteOnHit = defaults.object(forKey: "autoFavoriteOnHit") == nil ? true : defaults.bool(forKey: "autoFavoriteOnHit")
         notifyOnHit = defaults.object(forKey: "notifyOnHit") == nil ? true : defaults.bool(forKey: "notifyOnHit")
         desktopMode = defaults.bool(forKey: "desktopMode")
+        searchMode = defaults.string(forKey: "searchMode") ?? "精确"
+        preFeeRange = defaults.string(forKey: "preFeeRange") ?? "全部"
+        lowConsumRange = defaults.string(forKey: "lowConsumRange") ?? "全部"
         favorites = defaults.stringArray(forKey: "favorites") ?? []
         results = defaults.stringArray(forKey: "lastResults") ?? []
 
@@ -310,7 +324,7 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         webView.navigationDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         applyUserAgent()
-        address = province.homeURL
+        address = Self.capturedPageURL
         load(address)
     }
 
@@ -334,6 +348,9 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         defaults.set(autoFavoriteOnHit, forKey: "autoFavoriteOnHit")
         defaults.set(notifyOnHit, forKey: "notifyOnHit")
         defaults.set(desktopMode, forKey: "desktopMode")
+        defaults.set(searchMode, forKey: "searchMode")
+        defaults.set(preFeeRange, forKey: "preFeeRange")
+        defaults.set(lowConsumRange, forKey: "lowConsumRange")
     }
 
     func matchesFilters(_ number: String) -> Bool {
@@ -375,6 +392,54 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         address = value
         webView.load(URLRequest(url: url))
         status = "正在打开官方页面…"
+    }
+
+    /// 用户抓包的湖北移动靓号专区页面。接口参数与返回均为加密数据，
+    /// 由官方页面 JS 处理加密与登录，App 只做页面自动化与号码提取。
+    static let capturedPageURL = "https://wap.hb.10086.cn/wapres/wap-h5/prettynumber/prettynumberTempCenter.html?sourceType=share"
+
+    func openCapturedPage() {
+        provinceCode = "hb"
+        selectedTab = 1
+        load(Self.capturedPageURL)
+        status = "已打开抓包的湖北靓号专区页面。如需登录，请在页面内登录；登录后点“应用筛选到页面”，再开始扫号。"
+    }
+
+    func applyFiltersToCapturedPage() {
+        selectedTab = 1
+        let typeLabels: [String]
+        switch numberType {
+        case .all: typeLabels = ["全部"]
+        case .normal: typeLabels = ["普通"]
+        case .premium188: typeLabels = ["188"]
+        case .aaaa: typeLabels = ["AAAA", "四连", "豹子"]
+        case .aaa: typeLabels = ["AAA", "三连", "豹子"]
+        case .aabb: typeLabels = ["AABB"]
+        case .abab: typeLabels = ["ABAB"]
+        case .abba: typeLabels = ["ABBA"]
+        case .aaab: typeLabels = ["AAAB", "ABBB"]
+        case .abcd: typeLabels = ["顺子", "ABCD"]
+        case .abcabc: typeLabels = ["ABCABC"]
+        case .birthday: typeLabels = ["生日"]
+        case .lucky68: typeLabels = ["吉祥"]
+        case .no4: typeLabels = ["不含4", "无4"]
+        }
+        let script = Self.applyFiltersScript(
+            city: effectiveCity,
+            typeLabels: typeLabels,
+            searchMode: searchMode,
+            keyword: NumberAnalyzer.digitsOnly(keyword),
+            preFeeRange: preFeeRange,
+            lowConsumRange: lowConsumRange
+        )
+        webView.evaluateJavaScript(script) { [weak self] value, _ in
+            DispatchQueue.main.async {
+                let result = value as? String ?? ""
+                self?.status = result.isEmpty
+                    ? "已尝试把地区/类型/搜索应用到抓包页面，请确认页面筛选无误后开始扫号。"
+                    : result
+            }
+        }
     }
 
     func openOfficialHome() {
@@ -489,8 +554,13 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
                 var found: [String] = []
                 if let json = value as? String,
                    let data = json.data(using: .utf8),
-                   let decoded = try? JSONDecoder().decode([String].self, from: data) {
-                    found = decoded.filter { NumberAnalyzer.isValidMobile($0) }
+                   let decoded = try? JSONDecoder().decode([ScannedNumber].self, from: data) {
+                    for item in decoded where NumberAnalyzer.isValidMobile(item.number) {
+                        found.append(item.number)
+                        if !item.info.isEmpty {
+                            self.numberInfo[item.number] = item.info
+                        }
+                    }
                 }
                 self.handleFound(found)
             }
@@ -652,8 +722,21 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     private func clickChangeBatch() {
-        let script = Self.clickTextScript(texts: ["换一批", "换一换", "刷新号码", "刷新", "下一页", "更多号码"])
-        webView.evaluateJavaScript(script) { _, _ in }
+        // 抓包页面靠点击“搜索”重新调用 initNums 刷号码；其他页面找换一批类按钮。
+        let script = """
+        (function(){
+          var searchBtn=document.querySelector('.search-btn');
+          if(document.querySelector('#num_div')&&searchBtn){searchBtn.click();return 'search';}
+          return '';
+        })()
+        """
+        webView.evaluateJavaScript(script) { [weak self] value, _ in
+            let result = value as? String ?? ""
+            if result.isEmpty {
+                let fallback = Self.clickTextScript(texts: ["换一批", "换一换", "刷新号码", "刷新", "下一页", "更多号码"])
+                self?.webView.evaluateJavaScript(fallback) { _, _ in }
+            }
+        }
     }
 
     private func clickByTexts(_ texts: [String], success: String, failure: String) {
@@ -678,24 +761,27 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
 
     static let scanScript = """
     (function(){
-      var texts=[];
-      if(document.body){texts.push(document.body.innerText||'');}
-      var nodes=document.querySelectorAll('[data-number],[data-phone],[data-mobile],[title]');
-      for(var i=0;i<nodes.length;i++){
-        var n=nodes[i];
-        texts.push(n.getAttribute('data-number')||'');
-        texts.push(n.getAttribute('data-phone')||'');
-        texts.push(n.getAttribute('data-mobile')||'');
-        texts.push(n.getAttribute('title')||'');
+      var out=[],seen={};
+      function add(number,info){
+        number=(number||'').replace(/\\D/g,'');
+        if(number.length===11&&!seen[number]){
+          seen[number]=1;
+          out.push({number:number,info:(info||'').replace(/\\s+/g,' ').trim().slice(0,80)});
+        }
       }
-      var text=texts.join('\\n');
-      var re=/1[3-9](?:[\\s\\-]?\\d){9}/g;
-      var matched=text.match(re)||[];
-      var seen={},out=[];
-      matched.forEach(function(item){
-        var number=item.replace(/\\D/g,'');
-        if(number.length===11&&!seen[number]){seen[number]=1;out.push(number);}
+      var cards=document.querySelectorAll('#num_div .qry-numdiv');
+      cards.forEach(function(card){
+        var numEl=card.querySelector('.number-num');
+        var number=numEl?(numEl.innerText||numEl.textContent||''):'';
+        var info=(card.innerText||'').replace(number,'');
+        add(number,info);
       });
+      if(!out.length){
+        var text=document.body?(document.body.innerText||''):'';
+        var re=/1[3-9](?:[\\s\\-]?\\d){9}/g;
+        var matched=text.match(re)||[];
+        matched.forEach(function(item){add(item,'');});
+      }
       return JSON.stringify(out);
     })()
     """
@@ -732,6 +818,66 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         """
     }
 
+    static func applyFiltersScript(city: String, typeLabels: [String], searchMode: String,
+                                   keyword: String, preFeeRange: String, lowConsumRange: String) -> String {
+        let labels = typeLabels.map { jsLiteral($0) }.joined(separator: ",")
+        return """
+        (function(){
+          var city=\(jsLiteral(city));
+          var typeLabels=[\(labels)];
+          var searchMode=\(jsLiteral(searchMode));
+          var keyword=\(jsLiteral(keyword));
+          var preFee=\(jsLiteral(preFeeRange));
+          var lowConsum=\(jsLiteral(lowConsumRange));
+          function clickText(selector,text){
+            var items=Array.prototype.slice.call(document.querySelectorAll(selector));
+            for(var i=0;i<items.length;i++){
+              var t=(items[i].innerText||items[i].textContent||'').replace(/\\s+/g,'');
+              if(t===text||t.indexOf(text)>=0){items[i].click();return true;}
+            }
+            return false;
+          }
+          var district=document.querySelector('.changeDistrict');
+          if(district){district.click();}
+          setTimeout(function(){
+            clickText('#Address_div li',city);
+            var confirm=document.querySelector('#cityRegion');
+            if(confirm){confirm.click();}
+          },500);
+          setTimeout(function(){
+            for(var i=0;i<typeLabels.length;i++){
+              if(clickText('#type-info li',typeLabels[i])||clickText('#cardType-info li',typeLabels[i])){break;}
+            }
+          },1100);
+          setTimeout(function(){
+            if(preFee!=='全部'||lowConsum!=='全部'){
+              var prestore=document.querySelector('.prestore');
+              if(prestore){prestore.click();}
+              setTimeout(function(){
+                if(preFee!=='全部'){clickText('#choosePopup li',preFee);}
+                if(lowConsum!=='全部'){clickText('#choosePopup li',lowConsum);}
+                var feeBtn=document.querySelector('#businessFee');
+                if(feeBtn){feeBtn.click();}
+              },500);
+            }
+          },1600);
+          setTimeout(function(){
+            var modeBtn=document.querySelector(searchMode==='模糊'?'.mhsearch':'.jqsearch');
+            if(modeBtn){modeBtn.click();}
+            var inputs=document.querySelectorAll('#searchInput');
+            inputs.forEach(function(input){
+              input.value=keyword;
+              input.dispatchEvent(new Event('input',{bubbles:true}));
+              input.dispatchEvent(new Event('change',{bubbles:true}));
+            });
+            var searchBtn=document.querySelector('.search-btn');
+            if(searchBtn){searchBtn.click();}
+          },2300);
+          return '正在把筛选应用到抓包页面（地区 '+city+'），约 3 秒后确认页面结果再开始扫号。';
+        })()
+        """
+    }
+
     static func locateScript(number: String, clickBuy: Bool) -> String {
         let formatted = NumberAnalyzer.formatted(number)
         return """
@@ -747,6 +893,16 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
           function containsNumber(el){
             var text=(el.innerText||el.textContent||'').replace(/\\s+/g,' ');
             return text.indexOf(number)>=0||text.indexOf(formatted)>=0||text.indexOf(dashed)>=0;
+          }
+          var cards=Array.prototype.slice.call(document.querySelectorAll('#num_div .qry-numdiv'));
+          for(var c=0;c<cards.length;c++){
+            var cardText=(cards[c].innerText||'').replace(/\\s+/g,' ');
+            if(cardText.indexOf(number)>=0||cardText.indexOf(formatted)>=0){
+              cards[c].scrollIntoView({block:'center'});
+              cards[c].style.outline='4px solid #ff3b30';
+              if(\(clickBuy ? "true" : "false")){cards[c].click();return 'clicked';}
+              return 'located';
+            }
           }
           var all=Array.prototype.slice.call(document.querySelectorAll('a,button,li,span,div,td,p'));
           var matches=all.filter(function(el){return visible(el)&&containsNumber(el);});
@@ -846,6 +1002,11 @@ struct NumberRowView: View {
             Text(NumberAnalyzer.tags(for: number).joined(separator: " · "))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let info = store.numberInfo[number], !info.isEmpty {
+                Text(info)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
             HStack(spacing: 10) {
                 Button {
                     store.toggleFavorite(number)
@@ -924,6 +1085,36 @@ struct ScanTabView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                Section("抓包页面对接（湖北靓号专区）") {
+                    Button {
+                        store.openCapturedPage()
+                    } label: {
+                        Label("打开抓包靓号页", systemImage: "doc.text.magnifyingglass")
+                    }
+                    Picker("搜索模式", selection: $store.searchMode) {
+                        Text("精确").tag("精确")
+                        Text("模糊").tag("模糊")
+                    }
+                    Picker("预存话费", selection: $store.preFeeRange) {
+                        ForEach(["全部", "0元", "1-100元", "101-300元", "301-1000元"], id: \.self) { item in
+                            Text(item).tag(item)
+                        }
+                    }
+                    Picker("保底消费", selection: $store.lowConsumRange) {
+                        ForEach(["全部", "0元", "1-100元", "101-300元", "301-1000元"], id: \.self) { item in
+                            Text(item).tag(item)
+                        }
+                    }
+                    Button {
+                        store.applyFiltersToCapturedPage()
+                    } label: {
+                        Label("应用地区/类型/搜索到页面", systemImage: "slider.horizontal.3")
+                    }
+                    Text("抓包接口为加密请求，由官方页面处理加密与登录；App 自动操作页面筛选、重新搜索扫号并提取号码与预存信息。先在页面内登录，再应用筛选并开始扫号。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("选择地区") {
@@ -1060,6 +1251,10 @@ struct WebTabView: View {
                             .buttonStyle(.bordered)
                         Button("定位地区") { store.locateCity() }
                             .buttonStyle(.bordered)
+                        Button("抓包靓号页") { store.openCapturedPage() }
+                            .buttonStyle(.bordered)
+                        Button("应用筛选") { store.applyFiltersToCapturedPage() }
+                            .buttonStyle(.bordered)
                         Button("官方首页") { store.openOfficialHome() }
                             .buttonStyle(.bordered)
                         Button(store.desktopMode ? "手机版" : "电脑版") {
@@ -1121,7 +1316,7 @@ struct HelpTabView: View {
             List {
                 Section("扫号用法") {
                     Text("1. 在“扫号”页选择省份、城市和号码类型。")
-                    Text("2. 点“打开官方站”，在官方网页进入“选号入网”或“188靓号”，确认地区无误；需要登录时在官方页登录，登录状态会保留。")
+                    Text("2. 点“打开抓包靓号页”进入湖北靓号专区，在页面内登录后点“应用地区/类型/搜索到页面”；其他省份可打开对应官方站进入选号页。登录状态会保留。")
                     Text("3. 点“开始扫号”，默认每 1 秒扫描一次当前官方页号码（间隔可调，最快 0.50 秒）；开启“扫号后自动换一批”时，每轮会尝试点击官方页的换一批/刷新号码。")
                     Text("4. 命中后自动收藏、提醒并高亮定位号码。点“去下单”后，在官方页选套餐、填入网/配送信息、提交订单并支付。")
                 }
@@ -1138,7 +1333,7 @@ struct HelpTabView: View {
                     }
                 }
                 Section("版本") {
-                    Text("中国移动扫号 1.0 · 扫号间隔默认 1 秒，最快 0.50 秒")
+                    Text("中国移动扫号 1.1 · 已对接抓包湖北靓号专区 · 扫号间隔默认 1 秒，最快 0.50 秒")
                 }
             }
             .navigationTitle("使用说明")

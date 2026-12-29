@@ -15,3 +15,6 @@
 GitHub Actions 工作流 `.github/workflows/build-ipa.yml` 生成未签名 IPA；也可在 Mac 上运行 `./build-ipa.sh`。未签名 IPA 需用自己的 Apple ID 通过 AltStore、SideStore 或 Sideloadly 签名安装。
 
 本 App 不是中国移动官方应用。
+
+## 抓包页面对接（v1.1）
+已对接湖北移动靓号专区抓包页面 `prettynumberTempCenter.html`：App 打开该页面后，可自动选择地市、号码类型、预存/保底、精确/模糊搜索与关键词；扫号时每轮点击页面“搜索”重新调用官方 `CardSelectNumberNew/initNums` 接口，并从号码卡片提取号码及预存信息。接口参数与返回为加密数据，由官方页面处理加密与登录，App 不保存抓包中的 Cookie/Token。命中后点“去下单”会点击对应号码卡片进入官方下单流程。
