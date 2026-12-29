@@ -300,9 +300,9 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         provinceWide ? "\(province.name)全省（当前 \(scanCity)）" : "\(province.name)·\(effectiveCity)"
     }
 
-    /// 全省轮扫需要切换地市，间隔最快 2 秒；单地市最快 0.50 秒。
+    /// 全省轮扫需要切换地市，间隔最快 2 秒；单地市最快 0.1 秒。
     var effectiveScanInterval: Double {
-        provinceWide ? max(scanInterval, 2.0) : max(scanInterval, 0.5)
+        provinceWide ? max(scanInterval, 2.0) : max(scanInterval, 0.1)
     }
 
     var lowScoreCount: Int {
@@ -338,7 +338,7 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
         minScore = defaults.double(forKey: "minScore")
         exclude4 = defaults.bool(forKey: "exclude4")
         let savedInterval = defaults.double(forKey: "scanInterval")
-        scanInterval = savedInterval >= 0.5 ? savedInterval : 1.0
+        scanInterval = savedInterval >= 0.1 ? savedInterval : 1.0
         autoChangeBatch = defaults.object(forKey: "autoChangeBatch") == nil ? true : defaults.bool(forKey: "autoChangeBatch")
         autoReloadPage = defaults.bool(forKey: "autoReloadPage")
         stopOnHit = defaults.object(forKey: "stopOnHit") == nil ? true : defaults.bool(forKey: "stopOnHit")
@@ -1154,7 +1154,10 @@ struct ScanTabView: View {
                     }
 
                     Picker("扫号间隔", selection: $store.scanInterval) {
-                        Text("0.50 秒（最快）").tag(0.5)
+                        Text("0.10 秒（最快）").tag(0.1)
+                        Text("0.20 秒").tag(0.2)
+                        Text("0.30 秒").tag(0.3)
+                        Text("0.50 秒").tag(0.5)
                         Text("1 秒").tag(1.0)
                         Text("1.5 秒").tag(1.5)
                         Text("2 秒").tag(2.0)
@@ -1288,7 +1291,7 @@ struct ScanTabView: View {
 
                 Section("命中号码（\(store.matchedResults.count)）") {
                     if store.matchedResults.isEmpty {
-                        Text("暂无命中。打开官方选号页后点“开始扫号”，默认每 1 秒扫一次，最快可调到 0.50 秒。")
+                        Text("暂无命中。打开官方选号页后点“开始扫号”，默认每 1 秒扫一次，最快可调到 0.10 秒。")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(store.matchedResults, id: \.self) { number in
@@ -1424,7 +1427,7 @@ struct HelpTabView: View {
                 Section("扫号用法") {
                     Text("1. 在“扫号”页选择省份、城市和号码类型。")
                     Text("2. 点“打开抓包靓号页”进入湖北靓号专区，在页面内登录后点“应用地区/类型/搜索到页面”；其他省份可打开对应官方站进入选号页。登录状态会保留。")
-                    Text("3. 点“开始扫号”，默认每 1 秒扫描一次当前官方页号码（间隔可调，最快 0.50 秒）；开启“扫号后自动换一批”时，每轮会尝试点击官方页的换一批/刷新号码。")
+                    Text("3. 点“开始扫号”，默认每 1 秒扫描一次当前官方页号码（间隔可调，最快 0.10 秒）；开启“扫号后自动换一批”时，每轮会尝试点击官方页的换一批/刷新号码。")
                     Text("4. 命中后自动收藏、提醒并高亮定位号码。点“去下单”后，在官方页选套餐、填入网/配送信息、提交订单并支付。")
                 }
                 Section("自助下单提醒") {
@@ -1440,7 +1443,7 @@ struct HelpTabView: View {
                     }
                 }
                 Section("版本") {
-                    Text("中国移动扫号 1.2 · 全省轮扫与低分删除 · 扫号间隔默认 1 秒，最快 0.50 秒")
+                    Text("中国移动扫号 1.2 · 全省轮扫与低分删除 · 扫号间隔默认 1 秒，最快 0.10 秒")
                 }
             }
             .navigationTitle("使用说明")
