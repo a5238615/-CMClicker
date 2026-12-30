@@ -1,4 +1,4 @@
-# Rhythm 律动 1.0.2
+# Rhythm 律动 1.0.3
 
 独立音乐律动越狱插件（不依赖 Solo），RootHide 原生包 `iphoneos-arm64e`，
 适用于 iPhone 15 Pro Max / iOS 17.3.1 / Relaxin。
@@ -15,7 +15,9 @@
 构建：GitHub Actions macOS runner 执行 `rhythm/build.sh`（arm64+arm64e，
 ldid 签名优先、codesign 兜底，python3 打 deb），产物发布到 Release。
 
-1.0.2 修复设置页空白：1.0.0/1.0.1 的 PSListController + specifiers
-路线在真机上整页空白，1.0.2 改为 plain UIViewController +
-代码绘制的 UITableView 设置界面，不再依赖 Preferences 私有框架
-与 Root.plist 加载（Root.plist 保留在包内作兜底参考）。
+设置页修复历程：1.0.0/1.0.1 的 PSListController + specifiers
+路线在真机上整页空白；1.0.2 改 plain UIViewController + 代码绘制
+界面后点击进入闪退（疑似框架专有消息无响应）。1.0.3 两者结合：
+控制器改回 PSListController 子类应答框架消息，specifiers 返回
+空数组、不加载 Root.plist（保留在包内作兜底参考），代码绘制的
+设置界面跑在控制器自带 table 上。

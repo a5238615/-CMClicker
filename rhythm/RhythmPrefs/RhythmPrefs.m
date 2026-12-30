@@ -1,18 +1,24 @@
 // RhythmPrefs — PreferenceBundle for Rhythm (com.suifeng.rhythm).
 //
-// v1.0.2: the settings page was blank in both 1.0.0 (dynamic
-// PSListController subclass) and 1.0.1 (real PSListController subclass
-// with setSpecifiers:). Rather than keep debugging the specifiers /
-// Root.plist loading chain, this version drops it entirely:
-//
-//   * RhythmPrefsController is a plain UIViewController subclass.
-//     PreferenceLoader only needs to load the bundle, look up the
-//     detail class by name, instantiate it and push it — a plain
-//     UIViewController satisfies that, with no dependency on the
-//     private Preferences framework at all (not linked, not loaded).
-//   * The whole settings UI is drawn in code with a UITableView.
-//     Rows mirror Root.plist (kept in the bundle as a fallback
-//     reference only; the UI never reads it).
+// v1.0.3: settings-page evolution on device —
+//   1.0.0 dynamic PSListController subclass: blank page.
+//   1.0.1 real PSListController subclass + specifiers: still blank.
+//   1.0.2 plain UIViewController + code-drawn UI: CRASH on entry,
+//         most likely PreferenceLoader/Preferences sending
+//         PSViewController/PSListController-only messages
+//         (setSpecifier:, setParentController:, ...) that a plain
+//         UIViewController does not respond to.
+//   1.0.3 combines both lessons: RhythmPrefsController is again a
+//         PSListController subclass (so every framework message is
+//         answered), -specifiers returns a stored empty array and
+//         Root.plist is never loaded, and the code-drawn settings UI
+//         from 1.0.2 runs on the controller's own table view via a
+//         separate logic object as data source/delegate (with the
+//         controller also overriding the data-source methods and
+//         forwarding to the same logic, in case the framework
+//         resets the table's data source to the controller).
+//         Rows mirror Root.plist (kept in the bundle as a fallback
+//         reference only; the UI never reads it).
 //   * Preferences are read/written via CFPreferences in the
 //     com.suifeng.rhythm domain; every change synchronizes and posts
 //     the Darwin notification com.suifeng.rhythm/ReloadPrefs so the
@@ -20,8 +26,11 @@
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
 #import <spawn.h>
 #import <stdlib.h>
+#import <math.h>
 
 static NSString *const kRHPrefsDomain = @"com.suifeng.rhythm";
 static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs";
@@ -37,7 +46,7 @@ static id RHCopyPref(NSString *key) {
 
 static BOOL RHBoolPref(NSString *key, BOOL fallback) {
     id v = RHCopyPref(key);
-    return v ? [v boolValue] : fallback;
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : fallback;
 }
 
 static double RHDoublePref(NSString *key, double fallback) {
@@ -51,6 +60,9 @@ static NSString *RHStringPref(NSString *key, NSString *fallback) {
 }
 
 static void RHWritePref(NSString *key, id value) {
+    if (!key.length || !value) return;
+    if (![value isKindOfClass:[NSNumber class]] &&
+        ![value isKindOfClass:[NSString class]]) return;
     CFPreferencesSetAppValue((__bridge CFStringRef)key,
                              (__bridge CFPropertyListRef)value,
                              (__bridge CFStringRef)kRHPrefsDomain);
@@ -200,7 +212,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.0.2 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）"
+                    footer:@"Rhythm 1.0.3 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
@@ -210,23 +222,35 @@ static NSArray<RHSection *> *RHBuildSections(void) {
 
 // Current display title for a choice row's stored value.
 static NSString *RHChoiceTitle(RHRow *row) {
+    if (!row) return @"";
     id current;
     if ([row.choiceDefault isKindOfClass:[NSString class]]) {
         current = RHStringPref(row.key, row.choiceDefault);
     } else {
-        current = @(RHDoublePref(row.key, [row.choiceDefault doubleValue]));
+        double dflt = [row.choiceDefault respondsToSelector:@selector(doubleValue)]
+            ? [row.choiceDefault doubleValue] : 0;
+        current = @(RHDoublePref(row.key, dflt));
     }
-    for (NSUInteger i = 0; i < row.choiceValues.count; i++) {
+    NSUInteger count = MIN(row.choiceValues.count, row.choiceTitles.count);
+    for (NSUInteger i = 0; i < count; i++) {
         id v = row.choiceValues[i];
-        BOOL match = [v isKindOfClass:[NSString class]]
-            ? [v isEqualToString:current]
-            : ([v doubleValue] == [current doubleValue]);
-        if (match) return row.choiceTitles[i];
+        BOOL match;
+        if ([v isKindOfClass:[NSString class]]) {
+            match = [current isKindOfClass:[NSString class]] &&
+                    [v isEqualToString:current];
+        } else if ([v respondsToSelector:@selector(doubleValue)] &&
+                   [current respondsToSelector:@selector(doubleValue)]) {
+            match = ([v doubleValue] == [current doubleValue]);
+        } else {
+            match = NO;
+        }
+        if (match) return row.choiceTitles[i] ?: @"";
     }
     return @"";
 }
 
 static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
+    if (!row || index >= row.choiceTitles.count) return NO;
     return [RHChoiceTitle(row) isEqualToString:row.choiceTitles[index]];
 }
 
@@ -254,6 +278,10 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
 }
 - (void)toggled {
     if (self.onChange) self.onChange(self.toggle.isOn);
+}
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    self.onChange = nil;
 }
 @end
 
@@ -305,7 +333,14 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
     }
     return self;
 }
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    self.onChange = nil;
+}
 - (void)setValue:(double)value {
+    if (!isfinite(value)) value = self.slider.minimumValue;
+    value = MIN(MAX(value, (double)self.slider.minimumValue),
+                (double)self.slider.maximumValue);
     self.slider.value = (float)value;
     self.valueLabel.text = [NSString stringWithFormat:@"%d", (int)lround(value)];
 }
@@ -328,7 +363,18 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
 @implementation RHChoiceController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = self.row.title;
+    self.title = self.row.title ?: @"Rhythm 律动";
+    // Presented modally (no navigation stack to pop): offer a Done button.
+    if (self.presentingViewController &&
+        self.navigationController.viewControllers.firstObject == self) {
+        self.navigationItem.rightBarButtonItem =
+            [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                          target:self
+                                                          action:@selector(rhDismiss)];
+    }
+}
+- (void)rhDismiss {
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     return (NSInteger)self.row.choiceTitles.count;
@@ -341,52 +387,55 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                       reuseIdentifier:kID];
     }
-    cell.textLabel.text = self.row.choiceTitles[indexPath.row];
+    cell.textLabel.text = (indexPath.row >= 0 &&
+                           (NSUInteger)indexPath.row < self.row.choiceTitles.count)
+        ? self.row.choiceTitles[indexPath.row] : @"";
     cell.accessoryType = RHChoiceIsSelected(self.row, (NSUInteger)indexPath.row)
         ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (!self.row || indexPath.row < 0 ||
+        (NSUInteger)indexPath.row >= self.row.choiceValues.count) return;
     RHWritePref(self.row.key, self.row.choiceValues[indexPath.row]);
     [tableView reloadData];
     if (self.onPick) self.onPick();
-    [self.navigationController popViewControllerAnimated:YES];
+    if (self.navigationController.viewControllers.count > 1) {
+        [self.navigationController popViewControllerAnimated:YES];
+    } else if (self.presentingViewController) {
+        [self dismissViewControllerAnimated:YES completion:nil];
+    }
 }
 @end
 
 // ---------------------------------------------------------------------------
-// Main settings controller (plain UIViewController; no Preferences framework)
+// Settings UI logic (data source/delegate for the host controller's table)
 // ---------------------------------------------------------------------------
 
-@interface RhythmPrefsController : UIViewController <UITableViewDataSource, UITableViewDelegate>
-@property (nonatomic, strong) UITableView *tableView;
+@interface RHSettingsLogic : NSObject <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, weak) UIViewController *host;
+@property (nonatomic, weak) UITableView *tableView;
 @property (nonatomic, copy) NSArray<RHSection *> *sections;
+- (void)respring;
+- (void)resetDefaults;
 @end
 
-@implementation RhythmPrefsController
+@implementation RHSettingsLogic
 
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"Rhythm 律动";
-    self.sections = RHBuildSections();
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
-
-    self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds
-                                                  style:UITableViewStyleInsetGrouped];
-    self.tableView.autoresizingMask =
-        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.tableView.dataSource = self;
-    self.tableView.delegate = self;
-    [self.tableView registerClass:[RHSwitchCell class]
-           forCellReuseIdentifier:@"switch"];
-    [self.tableView registerClass:[RHSliderCell class]
-           forCellReuseIdentifier:@"slider"];
-    [self.view addSubview:self.tableView];
+- (instancetype)init {
+    if ((self = [super init])) {
+        _sections = RHBuildSections();
+    }
+    return self;
 }
 
 - (RHRow *)rowAtIndexPath:(NSIndexPath *)indexPath {
-    return self.sections[indexPath.section].rows[indexPath.row];
+    if (!indexPath || indexPath.section < 0 || indexPath.row < 0 ||
+        (NSUInteger)indexPath.section >= self.sections.count) return nil;
+    NSArray<RHRow *> *rows = self.sections[indexPath.section].rows;
+    if ((NSUInteger)indexPath.row >= rows.count) return nil;
+    return rows[indexPath.row];
 }
 
 #pragma mark - UITableViewDataSource
@@ -396,20 +445,29 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section < 0 || (NSUInteger)section >= self.sections.count) return 0;
     return (NSInteger)self.sections[section].rows.count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section < 0 || (NSUInteger)section >= self.sections.count) return nil;
     return self.sections[section].header;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section < 0 || (NSUInteger)section >= self.sections.count) return nil;
     return self.sections[section].footer;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    RHRow *row = [self rowAtIndexPath:indexPath];
+    return (row && row.type == RHRowTypeSlider) ? 68.0 : 44.0;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
          cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     RHRow *row = [self rowAtIndexPath:indexPath];
+    if (!row) return [UITableViewCell new];
     switch (row.type) {
         case RHRowTypeSwitch: {
             RHSwitchCell *cell =
@@ -432,6 +490,7 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
             NSString *key = row.key;
             BOOL integer = row.integerValue;
             cell.onChange = ^(double value) {
+                if (!isfinite(value)) return;
                 RHWritePref(key, integer ? @(lround(value)) : @(value));
             };
             return cell;
@@ -447,6 +506,7 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
             cell.textLabel.text = row.title;
             cell.detailTextLabel.text = RHChoiceTitle(row);
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             return cell;
         }
         case RHRowTypeButton: {
@@ -458,8 +518,10 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
                   reuseIdentifier:@"button"];
             }
             cell.textLabel.text = row.title;
-            cell.textLabel.textColor = self.view.tintColor;
+            cell.detailTextLabel.text = nil;
+            cell.textLabel.textColor = self.host.view.tintColor ?: UIColor.systemBlueColor;
             cell.accessoryType = UITableViewCellAccessoryNone;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             return cell;
         }
     }
@@ -471,13 +533,21 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     RHRow *row = [self rowAtIndexPath:indexPath];
+    if (!row) return;
     if (row.type == RHRowTypeChoice) {
         RHChoiceController *picker =
             [[RHChoiceController alloc] initWithStyle:UITableViewStyleInsetGrouped];
         picker.row = row;
         __weak typeof(self) weakSelf = self;
         picker.onPick = ^{ [weakSelf.tableView reloadData]; };
-        [self.navigationController pushViewController:picker animated:YES];
+        UINavigationController *nav = self.host.navigationController;
+        if (nav) {
+            [nav pushViewController:picker animated:YES];
+        } else if (self.host) {
+            UINavigationController *wrap =
+                [[UINavigationController alloc] initWithRootViewController:picker];
+            [self.host presentViewController:wrap animated:YES completion:nil];
+        }
     } else if (row.type == RHRowTypeButton) {
         if ([row.actionName isEqualToString:@"respring"]) {
             [self respring];
@@ -493,7 +563,7 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
     pid_t pid;
     const char *argv[] = {"killall", "-9", "SpringBoard", NULL};
     int rc = posix_spawnp(&pid, "killall", NULL, NULL, (char *const *)argv, NULL);
-    if (rc != 0) {
+    if (rc != 0 && self.host && !self.host.presentedViewController) {
         UIAlertController *alert =
             [UIAlertController alertControllerWithTitle:@"注销失败"
                                                 message:@"请手动注销（Respring）使设置生效。"
@@ -501,7 +571,7 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
         [alert addAction:[UIAlertAction actionWithTitle:@"好"
                                                   style:UIAlertActionStyleDefault
                                                 handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        [self.host presentViewController:alert animated:YES completion:nil];
     }
 }
 
@@ -519,10 +589,226 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
 
 @end
 
+// ---------------------------------------------------------------------------
+// Host setup: attach the logic object to the PSListController's own table
+// ---------------------------------------------------------------------------
+
+static const void *kRHLogicKey = &kRHLogicKey;
+
+static RHSettingsLogic *RHLogicForHost(UIViewController *host, BOOL create) {
+    RHSettingsLogic *logic = objc_getAssociatedObject(host, kRHLogicKey);
+    if (!logic && create) {
+        logic = [RHSettingsLogic new];
+        logic.host = host;
+        objc_setAssociatedObject(host, kRHLogicKey, logic,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return logic;
+}
+
+// Find the framework's table view without assuming one exact accessor:
+// `table` property, `_table` ivar, then any UITableView subview.
+static UITableView *RHFindHostTable(UIViewController *host) {
+    if ([host.view isKindOfClass:[UITableView class]]) {
+        return (UITableView *)host.view;
+    }
+    if ([host respondsToSelector:@selector(table)]) {
+        id t = ((id (*)(id, SEL))objc_msgSend)(host, @selector(table));
+        if ([t isKindOfClass:[UITableView class]]) return t;
+    }
+    for (Class c = object_getClass(host); c; c = class_getSuperclass(c)) {
+        Ivar ivar = class_getInstanceVariable(c, "_table");
+        if (ivar) {
+            id t = object_getIvar(host, ivar);
+            if ([t isKindOfClass:[UITableView class]]) return t;
+            break;
+        }
+    }
+    for (UIView *sub in host.view.subviews) {
+        if ([sub isKindOfClass:[UITableView class]]) return (UITableView *)sub;
+    }
+    return nil;
+}
+
+static void RHSetupSettingsUI(UIViewController *host) {
+    if (!host) return;
+    host.title = @"Rhythm 律动";
+    RHSettingsLogic *logic = RHLogicForHost(host, YES);
+    logic.host = host;
+
+    UITableView *table = RHFindHostTable(host);
+    if (!table) {
+        // Framework table not found (should not happen): add our own.
+        table = [[UITableView alloc] initWithFrame:host.view.bounds
+                                             style:UITableViewStyleInsetGrouped];
+        table.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [host.view addSubview:table];
+    }
+    logic.tableView = table;
+    [table registerClass:[RHSwitchCell class] forCellReuseIdentifier:@"switch"];
+    [table registerClass:[RHSliderCell class] forCellReuseIdentifier:@"slider"];
+    table.dataSource = logic;
+    table.delegate = logic;
+    [table reloadData];
+}
+
+// Store an empty specifiers array where the framework looks, so it never
+// sees nil and never tries to load Root.plist itself.
+static NSMutableArray *RHEmptySpecifiers(id host) {
+    SEL setSel = NSSelectorFromString(@"setSpecifiers:");
+    NSMutableArray *empty = [NSMutableArray array];
+    if ([host respondsToSelector:setSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(host, setSel, empty);
+    }
+    for (Class c = object_getClass(host); c; c = class_getSuperclass(c)) {
+        Ivar ivar = class_getInstanceVariable(c, "_specifiers");
+        if (ivar) {
+            if (object_getIvar(host, ivar) != empty) {
+                object_setIvar(host, ivar, empty);
+            }
+            break;
+        }
+    }
+    // Keep a strong reference regardless of framework storage semantics.
+    objc_setAssociatedObject(host, @selector(specifiers), empty,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return empty;
+}
+
+static NSMutableArray *RHStoredSpecifiers(id host) {
+    for (Class c = object_getClass(host); c; c = class_getSuperclass(c)) {
+        Ivar ivar = class_getInstanceVariable(c, "_specifiers");
+        if (ivar) {
+            id stored = object_getIvar(host, ivar);
+            if ([stored isKindOfClass:[NSMutableArray class]]) return stored;
+            break;
+        }
+    }
+    id assoc = objc_getAssociatedObject(host, @selector(specifiers));
+    return [assoc isKindOfClass:[NSMutableArray class]] ? assoc : nil;
+}
+
+#if RH_LINK_PREFERENCES
+
+// Private Preferences framework (declared here, linked by build.sh).
+@interface PSListController : UIViewController
+@property (nonatomic, retain) NSMutableArray *specifiers;
+@property (nonatomic, retain) UITableView *table;
+- (void)reloadSpecifiers;
+@end
+
+@interface RhythmPrefsController : PSListController
+@end
+
+@implementation RhythmPrefsController
+
+- (NSMutableArray *)specifiers {
+    NSMutableArray *specs = RHStoredSpecifiers(self);
+    if (!specs) specs = RHEmptySpecifiers(self);
+    return specs;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    RHSetupSettingsUI(self);
+}
+
+// Forwarding overrides: if the framework resets the table's data source
+// or delegate back to the controller, our UI still renders via the logic
+// object instead of the (empty) specifiers list.
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return [RHLogicForHost(self, YES) numberOfSectionsInTableView:tableView];
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return [RHLogicForHost(self, YES) tableView:tableView numberOfRowsInSection:section];
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return [RHLogicForHost(self, YES) tableView:tableView titleForHeaderInSection:section];
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return [RHLogicForHost(self, YES) tableView:tableView titleForFooterInSection:section];
+}
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return [RHLogicForHost(self, YES) tableView:tableView heightForRowAtIndexPath:indexPath];
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    RHSettingsLogic *logic = RHLogicForHost(self, YES);
+    logic.host = self;
+    logic.tableView = tableView;
+    return [logic tableView:tableView cellForRowAtIndexPath:indexPath];
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    RHSettingsLogic *logic = RHLogicForHost(self, YES);
+    logic.host = self;
+    logic.tableView = tableView;
+    [logic tableView:tableView didSelectRowAtIndexPath:indexPath];
+}
+
+// Root.plist button actions (kept working if ever invoked by framework).
+- (void)respring { [RHLogicForHost(self, YES) respring]; }
+- (void)resetDefaults { [RHLogicForHost(self, YES) resetDefaults]; }
+
+@end
+
+#else // !RH_LINK_PREFERENCES — dynamic PSListController subclass fallback
+
+static id RHHostSpecifiers(id self, SEL _cmd) {
+    NSMutableArray *specs = RHStoredSpecifiers(self);
+    if (!specs) specs = RHEmptySpecifiers(self);
+    return specs;
+}
+
+static void RHHostViewDidLoad(id self, SEL _cmd) {
+    Class superCls = class_getSuperclass(object_getClass(self));
+    IMP superIMP = superCls ? class_getMethodImplementation(superCls, _cmd) : NULL;
+    if (superIMP) ((void (*)(id, SEL))superIMP)(self, _cmd);
+    RHSetupSettingsUI((UIViewController *)self);
+}
+
+static void RHHostRespring(id self, SEL _cmd) {
+    RHSettingsLogic *logic = RHLogicForHost((UIViewController *)self, YES);
+    logic.host = (UIViewController *)self;
+    [logic respring];
+}
+
+static void RHHostResetDefaults(id self, SEL _cmd) {
+    RHSettingsLogic *logic = RHLogicForHost((UIViewController *)self, YES);
+    logic.host = (UIViewController *)self;
+    [logic resetDefaults];
+}
+
+__attribute__((constructor))
+static void RHRegisterPrefsController(void) {
+    @autoreleasepool {
+        if (objc_getClass("RhythmPrefsController")) return;
+        Class parent = objc_getClass("PSListController");
+        if (!parent) return;
+        Class cls = objc_allocateClassPair(parent, "RhythmPrefsController", 0);
+        if (!cls) return;
+        class_addMethod(cls, NSSelectorFromString(@"specifiers"),
+                        (IMP)RHHostSpecifiers, "@@:");
+        class_addMethod(cls, NSSelectorFromString(@"viewDidLoad"),
+                        (IMP)RHHostViewDidLoad, "v@:");
+        class_addMethod(cls, NSSelectorFromString(@"respring"),
+                        (IMP)RHHostRespring, "v@:");
+        class_addMethod(cls, NSSelectorFromString(@"resetDefaults"),
+                        (IMP)RHHostResetDefaults, "v@:");
+        objc_registerClassPair(cls);
+    }
+}
+
+#endif // RH_LINK_PREFERENCES
+
 // Keep the principal class reachable for the linker: PreferenceLoader
 // looks it up by name (NSPrincipalClass / entry detail), so nothing in
-// code references it directly.
+// code references it directly in the fallback path.
 __attribute__((visibility("default"), used))
 Class RhythmPrefsPrincipalClass(void) {
+#if RH_LINK_PREFERENCES
     return [RhythmPrefsController class];
+#else
+    return objc_getClass("RhythmPrefsController");
+#endif
 }
