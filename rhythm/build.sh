@@ -2,6 +2,9 @@
 # Build Rhythm 1.0.0 — native RootHide deb (iphoneos-arm64e, no var/jb prefix).
 # Runs on a macOS GitHub Actions runner. Produces
 # Rhythm_1.0.0_iphoneos-arm64e.deb in the repository root.
+# No Homebrew / dpkg dependency: the .deb is assembled with python3 stdlib
+# (ar + tarfile), and signing uses a prebuilt ldid download with a
+# codesign ad-hoc fallback.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
@@ -85,10 +88,69 @@ png(os.path.join(outdir, 'icon@3x.png'), 87)
 print('icons generated')
 PYEOF
 
-# 4) Sign (ad-hoc signature jailbreak loaders expect)
-if ! command -v ldid >/dev/null 2>&1; then brew install ldid; fi
-ldid -S "$PKG/Library/MobileSubstrate/DynamicLibraries/Rhythm.dylib"
-ldid -S "$PKG/Library/PreferenceBundles/RhythmPrefs.bundle/RhythmPrefs"
+# 4) Sign (ad-hoc signature jailbreak loaders expect).
+#    Preference order: ldid already on PATH -> prebuilt ldid binary from the
+#    ProcursusTeam/ldid GitHub release (macOS, matching runner arch) ->
+#    codesign ad-hoc fallback. Never installs anything via Homebrew.
+DYLIB="$PKG/Library/MobileSubstrate/DynamicLibraries/Rhythm.dylib"
+PREFBIN="$PKG/Library/PreferenceBundles/RhythmPrefs.bundle/RhythmPrefs"
+
+LDID=""
+if command -v ldid >/dev/null 2>&1; then
+  LDID="$(command -v ldid)"
+  echo "ldid found on PATH: $LDID"
+else
+  case "$(uname -m)" in
+    arm64)  LDID_ASSET="ldid_macosx_arm64" ;;
+    x86_64) LDID_ASSET="ldid_macosx_x86_64" ;;
+    *)      LDID_ASSET="" ;;
+  esac
+  if [ -n "$LDID_ASSET" ]; then
+    echo "Downloading prebuilt ldid ($LDID_ASSET) from ProcursusTeam/ldid releases..."
+    LDID_URL="$(curl -fsSL --max-time 30 \
+      https://api.github.com/repos/ProcursusTeam/ldid/releases/latest \
+      | LDID_ASSET="$LDID_ASSET" python3 -c '
+import json, os, sys
+try:
+    rel = json.load(sys.stdin)
+    for a in rel.get("assets", []):
+        if a.get("name") == os.environ["LDID_ASSET"]:
+            print(a["browser_download_url"])
+            break
+except Exception:
+    pass
+' || true)"
+    if [ -n "$LDID_URL" ] && curl -fsSL --max-time 60 -o "$WORK/ldid" "$LDID_URL"; then
+      chmod +x "$WORK/ldid"
+      xattr -c "$WORK/ldid" >/dev/null 2>&1 || true
+      if file "$WORK/ldid" | grep -q "Mach-O"; then
+        LDID="$WORK/ldid"
+        echo "Downloaded ldid: $LDID_URL"
+        file "$LDID"
+      else
+        echo "Downloaded ldid is not a Mach-O binary, ignoring it:"
+        file "$WORK/ldid" || true
+      fi
+    else
+      echo "Could not download prebuilt ldid; will fall back to codesign."
+    fi
+  fi
+fi
+
+SIGN_METHOD=""
+if [ -n "$LDID" ]; then
+  if "$LDID" -S "$DYLIB" && "$LDID" -S "$PREFBIN"; then
+    SIGN_METHOD="ldid ($LDID)"
+  else
+    echo "ldid signing failed; falling back to codesign ad-hoc."
+  fi
+fi
+if [ -z "$SIGN_METHOD" ]; then
+  codesign -f -s - "$DYLIB"
+  codesign -f -s - "$PREFBIN"
+  SIGN_METHOD="codesign ad-hoc (fallback, no ldid)"
+fi
+echo "Signing method used: $SIGN_METHOD"
 
 echo "=== architectures ==="
 file "$PKG/Library/MobileSubstrate/DynamicLibraries/Rhythm.dylib"
@@ -126,13 +188,97 @@ chmod 0755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/prerm"
 chmod 0755 "$PKG/Library/MobileSubstrate/DynamicLibraries/Rhythm.dylib"
 chmod 0755 "$PKG/Library/PreferenceBundles/RhythmPrefs.bundle/RhythmPrefs"
 
-# 6) Package
-if ! command -v dpkg-deb >/dev/null 2>&1; then brew install dpkg; fi
+# 6) Package with python3 stdlib only (ar archive of debian-binary,
+#    control.tar.gz, data.tar.gz). No dpkg-deb, no Homebrew.
 rm -f "$OUT"
-dpkg-deb --root-owner-group --build "$PKG" "$OUT"
+python3 - "$PKG" "$OUT" <<'PYEOF'
+import gzip, io, os, stat, sys, tarfile
 
-echo "=== deb info ==="
-dpkg-deb --info "$OUT"
-echo "=== deb contents ==="
-dpkg-deb --contents "$OUT"
+pkg, out = sys.argv[1], sys.argv[2]
+
+def add_tree(tf, root, skip_top=()):
+    """Add root's contents to tf as ./-prefixed entries, dirs first,
+    root-owned, modes taken from the filesystem."""
+    def add_dir(arcname):
+        ti = tarfile.TarInfo(arcname)
+        ti.type = tarfile.DIRTYPE
+        ti.mode = 0o755
+        ti.mtime = 0
+        ti.uid = ti.gid = 0
+        ti.uname = ti.gname = "root"
+        tf.addfile(ti)
+    add_dir("./")
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        rel = os.path.relpath(dirpath, root)
+        if rel == ".":
+            dirnames[:] = [d for d in dirnames if d not in skip_top]
+        else:
+            add_dir("./" + rel.replace(os.sep, "/") + "/")
+        for name in sorted(filenames):
+            if rel == "." and name in skip_top:
+                continue
+            full = os.path.join(dirpath, name)
+            arc = "./" + os.path.relpath(full, root).replace(os.sep, "/")
+            st = os.stat(full)
+            ti = tarfile.TarInfo(arc)
+            ti.size = st.st_size
+            ti.mode = stat.S_IMODE(st.st_mode)
+            ti.mtime = 0
+            ti.uid = ti.gid = 0
+            ti.uname = ti.gname = "root"
+            with open(full, "rb") as f:
+                tf.addfile(ti, f)
+
+def make_targz(root, skip_top=()):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as tf:
+        add_tree(tf, root, skip_top)
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf,
+                       compresslevel=9, mtime=0) as gz:
+        gz.write(raw.getvalue())
+    return buf.getvalue()
+
+control_tgz = make_targz(os.path.join(pkg, "DEBIAN"))
+data_tgz = make_targz(pkg, skip_top=("DEBIAN",))
+
+def ar_member(name, data):
+    header = ("%-16s%-12d%-6d%-6d%-8o%-10d`\n"
+              % (name + "/", 0, 0, 0, 0o100644, len(data))).encode()
+    assert len(header) == 60, len(header)
+    pad = b"\n" if len(data) % 2 else b""
+    return header + data + pad
+
+with open(out, "wb") as f:
+    f.write(b"!<arch>\n")
+    f.write(ar_member("debian-binary", b"2.0\n"))
+    f.write(ar_member("control.tar.gz", control_tgz))
+    f.write(ar_member("data.tar.gz", data_tgz))
+print("deb written:", out)
+PYEOF
+
+echo "=== deb info (control) ==="
+cat "$PKG/DEBIAN/control"
+echo "=== deb contents (data.tar.gz) ==="
+python3 - "$OUT" <<'PYEOF'
+import io, sys, tarfile
+data = open(sys.argv[1], "rb").read()
+assert data[:8] == b"!<arch>\n", "not an ar archive"
+off = 8
+members = {}
+while off + 60 <= len(data):
+    hdr = data[off:off + 60]
+    name = hdr[0:16].decode().strip().rstrip("/")
+    size = int(hdr[48:58].decode().strip())
+    members[name] = data[off + 60:off + 60 + size]
+    print("ar member: %-16s %d bytes" % (name, size))
+    off += 60 + size + (size % 2)
+assert members["debian-binary"] == b"2.0\n"
+for label in ("control.tar.gz", "data.tar.gz"):
+    print("--- %s ---" % label)
+    with tarfile.open(fileobj=io.BytesIO(members[label]), mode="r:gz") as tf:
+        for m in tf.getmembers():
+            print("%s %5d  %s" % (oct(m.mode), m.size, m.name))
+PYEOF
 ls -lh "$OUT"
