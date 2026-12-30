@@ -1,0 +1,36 @@
+name: Build Rhythm deb
+
+on:
+  push:
+    branches:
+      - rhythm-standalone
+    paths:
+      - 'rhythm/**'
+      - '.github/workflows/build-rhythm.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ldid and dpkg
+        run: brew install ldid dpkg
+
+      - name: Build deb
+        run: bash rhythm/build.sh
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "rhythm-build-${{ github.run_number }}" \
+            Rhythm_1.0.0_iphoneos-arm64e.deb \
+            --title "Rhythm 律动 1.0.0 (build ${{ github.run_number }})" \
+            --notes "独立律动插件 RootHide 原生包 (iphoneos-arm64e)。commit ${{ github.sha }}" \
+            --target "${{ github.sha }}"
