@@ -19,9 +19,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install ldid and dpkg
-        run: brew install ldid dpkg
-
       - name: Build deb
         run: bash rhythm/build.sh
 
