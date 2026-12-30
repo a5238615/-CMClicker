@@ -169,15 +169,14 @@ static NSArray<RHSection *> *RHBuildSections(void) {
         ]],
         [RHSection section:@"种类" footer:nil rows:@[
             [RHRow choiceRow:@"律动种类" key:@"style"
-                      titles:@[@"条形", @"波浪", @"圆点", @"环形", @"线条", @"块状"]
-                      values:@[@0, @1, @2, @3, @4, @5] default:@0],
+                      titles:@[@"条形", @"波浪", @"圆点", @"环形", @"线条", @"块状", @"胶囊"]
+                      values:@[@0, @1, @2, @3, @4, @5, @6] default:@0],
         ]],
         [RHSection section:@"位置"
-                    footer:@"横向/纵向为律动中心在屏幕上的百分比位置；也可以打开拖动定位后直接用手指拖到任意位置，松手自动保存。"
+                    footer:@"横向/纵向为律动中心在屏幕上的百分比位置；也可以在主屏幕上直接按住律动任意拖动，松手自动保存。律动以外的区域触摸穿透，不影响点图标和翻页。"
                       rows:@[
             [RHRow sliderRow:@"横向位置 %" key:@"posX" min:0 max:100 default:50 integer:NO],
             [RHRow sliderRow:@"纵向位置 %" key:@"posY" min:0 max:100 default:82 integer:NO],
-            [RHRow switchRow:@"拖动定位（拖完记得关）" key:@"draggable" default:NO],
         ]],
         [RHSection section:@"大小" footer:nil rows:@[
             [RHRow sliderRow:@"宽度" key:@"width" min:50 max:430 default:320 integer:NO],
@@ -185,12 +184,12 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow sliderRow:@"条数" key:@"bars" min:8 max:64 default:32 integer:YES],
         ]],
         [RHSection section:@"颜色"
-                    footer:@"跟随封面会取当前歌曲封面的主色；自定义颜色用下面三条 RGB 滑杆调。"
+                    footer:@"跟随封面会取当前歌曲封面的主色；彩虹渐变按位置取色并缓慢流动（选它时双色渐变不生效）；自定义颜色用下面三条 RGB 滑杆调。"
                       rows:@[
             [RHRow choiceRow:@"颜色" key:@"color"
-                      titles:@[@"跟随封面", @"自定义 RGB", @"白色", @"黑色", @"红色",
+                      titles:@[@"跟随封面", @"彩虹渐变", @"自定义 RGB", @"白色", @"黑色", @"红色",
                                @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"]
-                      values:@[@"artwork", @"custom", @"white", @"black", @"red",
+                      values:@[@"artwork", @"rainbow", @"custom", @"white", @"black", @"red",
                                @"orange", @"yellow", @"green", @"cyan", @"blue",
                                @"purple", @"pink"]
                      default:@"artwork"],
@@ -212,7 +211,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.0.3 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）"
+                    footer:@"Rhythm 1.0.4 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],

@@ -55,6 +55,7 @@
 				<string>环形</string>
 				<string>线条</string>
 				<string>块状</string>
+				<string>胶囊</string>
 			</array>
 			<key>validValues</key>
 			<array>
@@ -64,13 +65,14 @@
 				<integer>3</integer>
 				<integer>4</integer>
 				<integer>5</integer>
+				<integer>6</integer>
 			</array>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>横向/纵向为律动中心在屏幕上的百分比位置；也可以打开拖动定位后直接用手指拖到任意位置，松手自动保存。</string>
+			<string>横向/纵向为律动中心在屏幕上的百分比位置；也可以在主屏幕上直接按住律动任意拖动，松手自动保存。律动以外的区域触摸穿透，不影响点图标和翻页。</string>
 			<key>label</key>
 			<string>位置</string>
 		</dict>
@@ -113,20 +115,6 @@
 			<integer>0</integer>
 			<key>showValue</key>
 			<true/>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.suifeng.rhythm/ReloadPrefs</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.suifeng.rhythm</string>
-			<key>key</key>
-			<string>draggable</string>
-			<key>label</key>
-			<string>拖动定位（拖完记得关）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -198,7 +186,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>跟随封面会取当前歌曲封面的主色；自定义颜色用下面三条 RGB 滑杆调。</string>
+			<string>跟随封面会取当前歌曲封面的主色；彩虹渐变按位置取色并缓慢流动（选它时双色渐变不生效）；自定义颜色用下面三条 RGB 滑杆调。</string>
 			<key>label</key>
 			<string>颜色</string>
 		</dict>
@@ -213,6 +201,8 @@
 			<string>com.suifeng.rhythm</string>
 			<key>detail</key>
 			<string>PSListItemsController</string>
+			<key>footerText</key>
+			<string>跟随封面会取当前歌曲封面的主色；彩虹渐变按位置取色并缓慢流动（选它时双色渐变不生效）；自定义颜色用下面三条 RGB 滑杆调。</string>
 			<key>key</key>
 			<string>color</string>
 			<key>label</key>
@@ -220,6 +210,7 @@
 			<key>validTitles</key>
 			<array>
 				<string>跟随封面</string>
+				<string>彩虹渐变</string>
 				<string>自定义 RGB</string>
 				<string>白色</string>
 				<string>黑色</string>
@@ -235,6 +226,7 @@
 			<key>validValues</key>
 			<array>
 				<string>artwork</string>
+				<string>rainbow</string>
 				<string>custom</string>
 				<string>white</string>
 				<string>black</string>
@@ -510,7 +502,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.0.3 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）</string>
+			<string>Rhythm 1.0.4 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）</string>
 			<key>label</key>
 			<string></string>
 		</dict>

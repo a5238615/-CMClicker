@@ -23,13 +23,13 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 
 @interface RHPrefs : NSObject
 @property (nonatomic) BOOL enabled;
-@property (nonatomic) NSInteger style;        // 0 bars 1 wave 2 dots 3 ring 4 line 5 blocks
+@property (nonatomic) NSInteger style;        // 0 bars 1 wave 2 dots 3 ring 4 line 5 blocks 6 capsule
 @property (nonatomic) double posX;            // 0-100, center, % of screen width
 @property (nonatomic) double posY;            // 0-100, center, % of screen height
 @property (nonatomic) double width;           // pt
 @property (nonatomic) double height;          // pt
 @property (nonatomic) NSInteger bars;         // 8-64
-@property (nonatomic, copy) NSString *color;  // preset name or @"custom"/@"artwork"
+@property (nonatomic, copy) NSString *color;  // preset name or @"custom"/@"artwork"/@"rainbow"
 @property (nonatomic) double colorR, colorG, colorB;    // 0-255
 @property (nonatomic) BOOL gradient;
 @property (nonatomic) double color2R, color2G, color2B; // 0-255
@@ -37,7 +37,7 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) double sensitivity;     // 10-200
 @property (nonatomic) BOOL mirror;
 @property (nonatomic) BOOL showWhenPaused;
-@property (nonatomic) BOOL draggable;
+@property (nonatomic) BOOL draggable; // legacy key, kept for compat; dragging is always on (v1.0.4)
 @property (nonatomic) NSInteger displayScope; // 0 home only, 1 home+lock, 2 always
 + (instancetype)shared;
 - (void)reload;
@@ -68,7 +68,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 - (void)reload {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
     _enabled        = RHBoolPref(@"enabled", YES);
-    _style          = (NSInteger)RHClamp(RHDoublePref(@"style", 0), 0, 5);
+    _style          = (NSInteger)RHClamp(RHDoublePref(@"style", 0), 0, 6);
     _posX           = RHClamp(RHDoublePref(@"posX", 50), 0, 100);
     _posY           = RHClamp(RHDoublePref(@"posY", 82), 0, 100);
     _width          = RHClamp(RHDoublePref(@"width", 320), 50, 430);
@@ -152,7 +152,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 @end
 
 // ---------------------------------------------------------------------------
-// Rendering view — styles: 0 bars, 1 wave, 2 dots, 3 ring, 4 line, 5 blocks
+// Rendering view — styles: 0 bars, 1 wave, 2 dots, 3 ring, 4 line, 5 blocks, 6 capsule
 // ---------------------------------------------------------------------------
 
 @interface RHView : UIView
@@ -160,6 +160,8 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 @property (nonatomic, strong) UIColor *primaryColor;
 @property (nonatomic, strong) UIColor *secondaryColor;
 @property (nonatomic) BOOL gradient;
+@property (nonatomic) BOOL rainbow;   // hue-wheel colors; overrides gradient
+@property (nonatomic) double huePhase; // 0-1, slowly advances for rainbow flow
 @property (nonatomic) NSInteger style;
 @property (nonatomic) BOOL mirror;
 @end
@@ -187,6 +189,11 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     return self.levels.count ? self.levels[idx].doubleValue : 0;
 }
 - (UIColor *)colorAtFrac:(double)frac {
+    if (self.rainbow) {
+        double hue = frac + self.huePhase;
+        hue -= floor(hue);
+        return [UIColor colorWithHue:hue saturation:0.85 brightness:1.0 alpha:1];
+    }
     if (!self.gradient) return self.primaryColor;
     CGFloat r1, g1, b1, a1, r2, g2, b2, a2;
     if (![self.primaryColor getRed:&r1 green:&g1 blue:&b1 alpha:&a1] ||
@@ -203,8 +210,17 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     CGContextSaveGState(ctx);
     [path addClip];
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    NSArray *colors = @[(id)self.primaryColor.CGColor,
-                        (id)(self.gradient ? self.secondaryColor : self.primaryColor).CGColor];
+    NSArray *colors;
+    if (self.rainbow) {
+        NSMutableArray *stops = [NSMutableArray array];
+        for (int i = 0; i <= 6; i++) {
+            [stops addObject:(id)[self colorAtFrac:i / 6.0].CGColor];
+        }
+        colors = stops;
+    } else {
+        colors = @[(id)self.primaryColor.CGColor,
+                   (id)(self.gradient ? self.secondaryColor : self.primaryColor).CGColor];
+    }
     CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
     CGContextDrawLinearGradient(ctx, grad, CGPointMake(rect.origin.x, 0),
                                 CGPointMake(rect.origin.x + rect.size.width, 0), 0);
@@ -282,8 +298,18 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     for (NSInteger i = 0; i < count; i++) {
         double level = [self levelAt:i count:count];
         CGFloat cx = slot * i + slot / 2;
-        [[self colorAtFrac:count > 1 ? (double)i / (count - 1) : 0] setFill];
-        if (self.style == 2) { // dots
+        UIColor *col = [self colorAtFrac:count > 1 ? (double)i / (count - 1) : 0];
+        [col setFill];
+        if (self.style == 6) { // capsule: translucent track + centered capsule fill
+            CGFloat bw = MAX(3.0, slot * 0.58);
+            CGRect track = CGRectMake(cx - bw / 2, 1, bw, h - 2);
+            [[col colorWithAlphaComponent:0.18] setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:track cornerRadius:bw / 2] fill];
+            CGFloat fh = MAX(bw, (CGFloat)level * (h - 2));
+            CGRect fill = CGRectMake(cx - bw / 2, (h - fh) / 2, bw, fh);
+            [col setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:fill cornerRadius:bw / 2] fill];
+        } else if (self.style == 2) { // dots
             CGFloat r = MAX(1.5, slot * 0.32 * (0.35 + 0.65 * level));
             CGFloat cy = h - (CGFloat)level * (h - r * 2) - r;
             [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - r, cy - r, r * 2, r * 2)] fill];
@@ -305,6 +331,36 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
             [[UIBezierPath bezierPathWithRoundedRect:bar cornerRadius:bw / 2] fill];
         }
     }
+}
+@end
+
+// ---------------------------------------------------------------------------
+// Overlay window with touch passthrough: only touches that land on the
+// rhythm view itself are captured (for direct dragging on the home
+// screen); everything else returns nil from hitTest so icons, paging
+// swipes etc. reach SpringBoard underneath. (v1.0.4: previously the
+// full-screen window swallowed every touch while dragging was enabled,
+// leaving the home screen unusable.)
+// ---------------------------------------------------------------------------
+
+@interface RHWindow : UIWindow
+@property (nonatomic, weak) UIView *rhythmView;
+@property (nonatomic) BOOL dragEnabled;
+@end
+
+@implementation RHWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (!self.dragEnabled || self.hidden || !self.rhythmView ||
+        self.rhythmView.hidden || self.rhythmView.alpha < 0.01) {
+        return nil;
+    }
+    CGRect frame = [self convertRect:self.rhythmView.frame
+                            fromView:self.rhythmView.superview];
+    // Slightly expand the grab area so the rhythm is easy to catch.
+    if (CGRectContainsPoint(CGRectInset(frame, -14, -14), point)) {
+        return self.rhythmView;
+    }
+    return nil;
 }
 @end
 
@@ -334,7 +390,7 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
 }
 
 @implementation RHController {
-    UIWindow *_window;
+    RHWindow *_window;
     RHView *_view;
     CADisplayLink *_link;
     RHLevelProvider *_provider;
@@ -478,20 +534,25 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
         if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
     }
-    _window = scene ? [[UIWindow alloc] initWithWindowScene:scene]
-                    : [[UIWindow alloc] initWithFrame:screen];
+    _window = scene ? [[RHWindow alloc] initWithWindowScene:scene]
+                    : [[RHWindow alloc] initWithFrame:screen];
     _window.frame = screen;
     _window.windowLevel = UIWindowLevelStatusBar + 9000;
     _window.backgroundColor = UIColor.clearColor;
-    _window.userInteractionEnabled = NO;
+    // Interaction stays enabled so hitTest can claim touches on the
+    // rhythm view; RHWindow returns nil everywhere else (passthrough).
+    _window.userInteractionEnabled = YES;
+    _window.dragEnabled = YES;
 
     UIViewController *vc = [UIViewController new];
     vc.view.backgroundColor = UIColor.clearColor;
-    vc.view.userInteractionEnabled = NO;
+    vc.view.userInteractionEnabled = YES;
     _window.rootViewController = vc;
 
     _view = [[RHView alloc] initWithFrame:CGRectZero];
+    _view.userInteractionEnabled = YES;
     [vc.view addSubview:_view];
+    _window.rhythmView = _view;
 
     UIPanGestureRecognizer *pan =
         [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
@@ -505,6 +566,9 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     if ([p.color isEqualToString:@"custom"]) {
         return [UIColor colorWithRed:p.colorR / 255.0 green:p.colorG / 255.0
                                 blue:p.colorB / 255.0 alpha:1];
+    }
+    if ([p.color isEqualToString:@"rainbow"]) {
+        return UIColor.whiteColor; // per-position hue colors come from RHView
     }
     if ([p.color isEqualToString:@"artwork"]) {
         return _artworkColor ?: UIColor.whiteColor;
@@ -533,11 +597,15 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.frame = CGRectMake(cx - w / 2, cy - h / 2, w, h);
     _view.style = p.style;
     _view.mirror = p.mirror;
-    _view.gradient = p.gradient;
+    _view.rainbow = [p.color isEqualToString:@"rainbow"];
+    _view.gradient = p.gradient && !_view.rainbow;
     _view.alpha = (CGFloat)p.opacity / 100.0;
-    _window.userInteractionEnabled = p.draggable;
-    _window.rootViewController.view.userInteractionEnabled = p.draggable;
-    _view.userInteractionEnabled = p.draggable;
+    // Always directly draggable on the home screen (no settings toggle
+    // needed); RHWindow hitTest passes all other touches through.
+    _window.userInteractionEnabled = YES;
+    _window.rootViewController.view.userInteractionEnabled = YES;
+    _view.userInteractionEnabled = YES;
+    _window.dragEnabled = p.enabled;
     [self updateVisibility];
 }
 
@@ -551,7 +619,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         default: inScope = _springBoardActive || locked; break;  // home + lock
     }
     BOOL shouldShow = p.enabled && inScope &&
-                      (_provider.playing || p.showWhenPaused || p.draggable);
+                      (_provider.playing || p.showWhenPaused);
     _window.hidden = !shouldShow;
     _link.paused = !shouldShow;
 }
@@ -575,6 +643,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         }
         _view.levels = wave;
     }
+    _view.huePhase = fmod(link.timestamp * 0.05, 1.0);
     _view.primaryColor = [self resolvedColor];
     _view.secondaryColor = [UIColor colorWithRed:p.color2R / 255.0 green:p.color2G / 255.0
                                             blue:p.color2B / 255.0 alpha:1];
@@ -587,7 +656,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
-    if (!RHPrefs.shared.draggable) return;
+    if (!RHPrefs.shared.enabled) return;
     CGPoint translation = [pan translationInView:_window];
     _view.center = CGPointMake(_view.center.x + translation.x,
                                _view.center.y + translation.y);
@@ -598,6 +667,9 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         double x = _view.center.x / screen.size.width * 100.0;
         double y = _view.center.y / screen.size.height * 100.0;
         [RHPrefs.shared writePosX:x posY:y];
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            (__bridge CFStringRef)kRHReloadNotification, NULL, NULL, YES);
         [self applyPrefs];
     }
 }
