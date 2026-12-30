@@ -807,7 +807,7 @@ final class ScanStore: NSObject, ObservableObject, WKNavigationDelegate {
           function clickText(selector,text){
             var items=Array.prototype.slice.call(document.querySelectorAll(selector));
             for(var i=0;i<items.length;i++){
-              var t=(items[i].innerText||items[i].textContent||'').replace(/\s+/g,'');
+              var t=(items[i].innerText||items[i].textContent||'').replace(/\\s+/g,'');
               if(t===text||t.indexOf(text)>=0){items[i].click();return true;}
             }
             return false;
