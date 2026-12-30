@@ -1,7 +1,7 @@
 #!/bin/bash
-# Build Rhythm 1.0.1 — native RootHide deb (iphoneos-arm64e, no var/jb prefix).
+# Build Rhythm 1.0.2 — native RootHide deb (iphoneos-arm64e, no var/jb prefix).
 # Runs on a macOS GitHub Actions runner. Produces
-# Rhythm_1.0.1_iphoneos-arm64e.deb in the repository root.
+# Rhythm_1.0.2_iphoneos-arm64e.deb in the repository root.
 # No Homebrew / dpkg dependency: the .deb is assembled with python3 stdlib
 # (ar + tarfile), and signing uses a prebuilt ldid download with a
 # codesign ad-hoc fallback.
@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 SRC="$ROOT/rhythm"
-OUT="$ROOT/Rhythm_1.0.1_iphoneos-arm64e.deb"
+OUT="$ROOT/Rhythm_1.0.2_iphoneos-arm64e.deb"
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 echo "SDK: $SDK"
@@ -32,28 +32,15 @@ clang $CFLAGS -dynamiclib -install_name @rpath/Rhythm.dylib \
   -o "$PKG/Library/MobileSubstrate/DynamicLibraries/Rhythm.dylib"
 cp "$SRC/Rhythm/Rhythm.plist" "$PKG/Library/MobileSubstrate/DynamicLibraries/Rhythm.plist"
 
-# 2) Preference bundle. Prefer a real PSListController subclass linked
-#    against the private Preferences framework when the SDK ships it
-#    (v1.0.0's dynamic subclass never wrote _specifiers -> blank page).
-#    If the SDK has no Preferences framework, RhythmPrefs.m falls back to
-#    dynamic registration that stores specifiers via setSpecifiers:/ivar.
-PREF_FW_DIR="$SDK/System/Library/PrivateFrameworks/Preferences.framework"
-echo "Preferences private framework check: $PREF_FW_DIR"
-if [ -e "$PREF_FW_DIR/Preferences.tbd" ] || [ -e "$PREF_FW_DIR/Preferences" ]; then
-  echo "Preferences framework found in SDK:"
-  ls -la "$PREF_FW_DIR"
-  PREF_CFLAGS="-DRH_LINK_PREFERENCES=1 -F$SDK/System/Library/PrivateFrameworks"
-  PREF_LIBS="-framework Preferences"
-else
-  echo "Preferences framework NOT in SDK; using dynamic-registration fallback."
-  ls "$SDK/System/Library/PrivateFrameworks" 2>/dev/null | head -n 20 || true
-  PREF_CFLAGS="-DRH_LINK_PREFERENCES=0"
-  PREF_LIBS=""
-fi
-echo "Prefs compile flags: $PREF_CFLAGS $PREF_LIBS"
+# 2) Preference bundle. Plain UIViewController subclass with a fully
+#    code-drawn UITableView UI (v1.0.2): the PSListController/specifiers
+#    route rendered blank on device in both 1.0.0 and 1.0.1, so the
+#    private Preferences framework is not linked or used at all.
+#    Root.plist is still copied into the bundle as a fallback reference;
+#    the UI never reads it.
 # shellcheck disable=SC2086
-clang $CFLAGS $PREF_CFLAGS -bundle \
-  -framework UIKit -framework Foundation -framework CoreGraphics $PREF_LIBS \
+clang $CFLAGS -bundle \
+  -framework UIKit -framework Foundation -framework CoreGraphics \
   "$SRC/RhythmPrefs/RhythmPrefs.m" \
   -o "$PKG/Library/PreferenceBundles/RhythmPrefs.bundle/RhythmPrefs"
 cp "$SRC/RhythmPrefs/Info.plist" "$PKG/Library/PreferenceBundles/RhythmPrefs.bundle/Info.plist"
@@ -199,7 +186,7 @@ lipo -info "$PKG/Library/PreferenceBundles/RhythmPrefs.bundle/RhythmPrefs"
 cat > "$PKG/DEBIAN/control" <<'EOF'
 Package: com.suifeng.rhythm
 Name: Rhythm 律动
-Version: 1.0.1
+Version: 1.0.2
 Architecture: iphoneos-arm64e
 Description: 独立音乐律动插件：播放音乐时在屏幕上显示律动动画。设置 → Rhythm 律动，可调任意位置（百分比滑杆/拖动定位）、大小（宽/高/条数）、颜色（跟随封面/预设/自定义RGB/渐变双色）、种类（条形/波浪/圆点/环形/线条/块状），以及不透明度、灵敏度、镜像、暂停显示与显示范围。模拟频谱动画，非真实音频数据。RootHide 原生包，无需转换。
 Maintainer: suifeng
