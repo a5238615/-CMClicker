@@ -14,7 +14,7 @@ clang -arch arm64 -arch arm64e \
   -install_name @rpath/SoloRhythm.dylib \
   -fobjc-arc \
   -O2 -Wall \
-  -framework UIKit -framework Foundation -framework QuartzCore \
+  -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics \
   SoloRhythm/SoloRhythm.m \
   -o SoloRhythm.dylib
 
