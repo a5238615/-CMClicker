@@ -1,0 +1,620 @@
+// Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
+// Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
+// no hardcoded jailbreak root paths anywhere.
+// v1: simulated spectrum animation driven by MediaRemote playback state
+// (not real audio data). The level provider is isolated so a real audio
+// source can replace the simulated levels later.
+// Settings: prefs domain com.suifeng.rhythm, reloaded live via the Darwin
+// notification com.suifeng.rhythm/ReloadPrefs.
+
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
+#import <math.h>
+#import <notify.h>
+#import <stdlib.h>
+
+static NSString *const kRHPrefsDomain = @"com.suifeng.rhythm";
+static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs";
+
+// ---------------------------------------------------------------------------
+// Preferences
+// ---------------------------------------------------------------------------
+
+@interface RHPrefs : NSObject
+@property (nonatomic) BOOL enabled;
+@property (nonatomic) NSInteger style;        // 0 bars 1 wave 2 dots 3 ring 4 line 5 blocks
+@property (nonatomic) double posX;            // 0-100, center, % of screen width
+@property (nonatomic) double posY;            // 0-100, center, % of screen height
+@property (nonatomic) double width;           // pt
+@property (nonatomic) double height;          // pt
+@property (nonatomic) NSInteger bars;         // 8-64
+@property (nonatomic, copy) NSString *color;  // preset name or @"custom"/@"artwork"
+@property (nonatomic) double colorR, colorG, colorB;    // 0-255
+@property (nonatomic) BOOL gradient;
+@property (nonatomic) double color2R, color2G, color2B; // 0-255
+@property (nonatomic) double opacity;         // 10-100
+@property (nonatomic) double sensitivity;     // 10-200
+@property (nonatomic) BOOL mirror;
+@property (nonatomic) BOOL showWhenPaused;
+@property (nonatomic) BOOL draggable;
+@property (nonatomic) NSInteger displayScope; // 0 home only, 1 home+lock, 2 always
++ (instancetype)shared;
+- (void)reload;
+- (void)writePosX:(double)x posY:(double)y;
+@end
+
+static id RHCopyPref(NSString *key) {
+    return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)kRHPrefsDomain));
+}
+static double RHDoublePref(NSString *key, double fallback) {
+    id v = RHCopyPref(key);
+    return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : fallback;
+}
+static BOOL RHBoolPref(NSString *key, BOOL fallback) {
+    id v = RHCopyPref(key);
+    return v ? [v boolValue] : fallback;
+}
+static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), hi); }
+
+@implementation RHPrefs
++ (instancetype)shared {
+    static RHPrefs *p;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ p = [RHPrefs new]; });
+    return p;
+}
+- (void)reload {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
+    _enabled        = RHBoolPref(@"enabled", YES);
+    _style          = (NSInteger)RHClamp(RHDoublePref(@"style", 0), 0, 5);
+    _posX           = RHClamp(RHDoublePref(@"posX", 50), 0, 100);
+    _posY           = RHClamp(RHDoublePref(@"posY", 82), 0, 100);
+    _width          = RHClamp(RHDoublePref(@"width", 320), 50, 430);
+    _height         = RHClamp(RHDoublePref(@"height", 64), 20, 300);
+    _bars           = (NSInteger)RHClamp(RHDoublePref(@"bars", 32), 8, 64);
+    id color        = RHCopyPref(@"color");
+    _color          = [color isKindOfClass:[NSString class]] ? color : @"artwork";
+    _colorR         = RHClamp(RHDoublePref(@"colorR", 0), 0, 255);
+    _colorG         = RHClamp(RHDoublePref(@"colorG", 200), 0, 255);
+    _colorB         = RHClamp(RHDoublePref(@"colorB", 255), 0, 255);
+    _gradient       = RHBoolPref(@"gradient", NO);
+    _color2R        = RHClamp(RHDoublePref(@"color2R", 255), 0, 255);
+    _color2G        = RHClamp(RHDoublePref(@"color2G", 45), 0, 255);
+    _color2B        = RHClamp(RHDoublePref(@"color2B", 149), 0, 255);
+    _opacity        = RHClamp(RHDoublePref(@"opacity", 90), 10, 100);
+    _sensitivity    = RHClamp(RHDoublePref(@"sensitivity", 100), 10, 200);
+    _mirror         = RHBoolPref(@"mirror", YES);
+    _showWhenPaused = RHBoolPref(@"showWhenPaused", NO);
+    _draggable      = RHBoolPref(@"draggable", NO);
+    _displayScope   = (NSInteger)RHClamp(RHDoublePref(@"displayScope", 1), 0, 2);
+}
+- (void)writePosX:(double)x posY:(double)y {
+    _posX = RHClamp(x, 0, 100);
+    _posY = RHClamp(y, 0, 100);
+    CFPreferencesSetAppValue(CFSTR("posX"), (__bridge CFNumberRef)@(_posX),
+                             (__bridge CFStringRef)kRHPrefsDomain);
+    CFPreferencesSetAppValue(CFSTR("posY"), (__bridge CFNumberRef)@(_posY),
+                             (__bridge CFStringRef)kRHPrefsDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
+}
+@end
+
+// ---------------------------------------------------------------------------
+// Level provider (simulated in v1; swap for real audio data later)
+// ---------------------------------------------------------------------------
+
+@interface RHLevelProvider : NSObject
+@property (nonatomic) BOOL playing;
+- (NSArray<NSNumber *> *)levelsForCount:(NSInteger)count time:(CFTimeInterval)t
+                            sensitivity:(double)sensitivity;
+@end
+
+@implementation RHLevelProvider {
+    NSMutableArray<NSNumber *> *_smoothed;
+    NSMutableArray<NSNumber *> *_seeds;
+}
+- (instancetype)init {
+    if ((self = [super init])) {
+        _smoothed = [NSMutableArray array];
+        _seeds = [NSMutableArray array];
+        for (int i = 0; i < 64; i++) {
+            [_smoothed addObject:@0];
+            [_seeds addObject:@((double)arc4random_uniform(1000) / 1000.0)];
+        }
+    }
+    return self;
+}
+- (NSArray<NSNumber *> *)levelsForCount:(NSInteger)count time:(CFTimeInterval)t
+                            sensitivity:(double)sensitivity {
+    double beatT = fmod(t * 2.1, 1.0);
+    double envelope = exp(-beatT * 4.5) * 0.75 + 0.25;
+    double scale = sensitivity / 100.0;
+    NSMutableArray<NSNumber *> *out = [NSMutableArray arrayWithCapacity:count];
+    for (NSInteger i = 0; i < count; i++) {
+        double frac = count > 1 ? (double)i / (double)(count - 1) : 0;
+        double shape = 1.0 - frac * 0.55;
+        double seed = _seeds[i % 64].doubleValue;
+        double wave = 0.5 + 0.5 * sin(t * (3.0 + seed * 7.0) + seed * 40.0 + frac * 9.0);
+        double wave2 = 0.5 + 0.5 * sin(t * (11.0 + seed * 13.0) + frac * 22.0);
+        double target = self.playing
+            ? RHClamp((0.18 + 0.82 * wave * wave2) * envelope * shape * scale, 0.02, 1.0)
+            : 0.0;
+        double cur = _smoothed[i % 64].doubleValue;
+        double coeff = target > cur ? 0.55 : 0.18;
+        cur += (target - cur) * coeff;
+        _smoothed[i % 64] = @(cur);
+        [out addObject:@(cur)];
+    }
+    return out;
+}
+@end
+
+// ---------------------------------------------------------------------------
+// Rendering view — styles: 0 bars, 1 wave, 2 dots, 3 ring, 4 line, 5 blocks
+// ---------------------------------------------------------------------------
+
+@interface RHView : UIView
+@property (nonatomic, strong) NSArray<NSNumber *> *levels;
+@property (nonatomic, strong) UIColor *primaryColor;
+@property (nonatomic, strong) UIColor *secondaryColor;
+@property (nonatomic) BOOL gradient;
+@property (nonatomic) NSInteger style;
+@property (nonatomic) BOOL mirror;
+@end
+
+@implementation RHView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.opaque = NO;
+        self.userInteractionEnabled = NO;
+        _primaryColor = UIColor.whiteColor;
+        _secondaryColor = UIColor.systemPinkColor;
+        _levels = @[];
+    }
+    return self;
+}
+- (double)levelAt:(NSInteger)i count:(NSInteger)count {
+    NSInteger idx = i;
+    if (self.mirror && count > 1) {
+        NSInteger half = (count + 1) / 2;
+        idx = i < half ? i : (count - 1 - i);
+        idx = (NSInteger)llround((double)idx / MAX(1, half - 1) * (count - 1));
+    }
+    idx = MIN(MAX(idx, 0), (NSInteger)self.levels.count - 1);
+    return self.levels.count ? self.levels[idx].doubleValue : 0;
+}
+- (UIColor *)colorAtFrac:(double)frac {
+    if (!self.gradient) return self.primaryColor;
+    CGFloat r1, g1, b1, a1, r2, g2, b2, a2;
+    if (![self.primaryColor getRed:&r1 green:&g1 blue:&b1 alpha:&a1] ||
+        ![self.secondaryColor getRed:&r2 green:&g2 blue:&b2 alpha:&a2]) {
+        return self.primaryColor;
+    }
+    double f = RHClamp(frac, 0, 1);
+    return [UIColor colorWithRed:r1 + (r2 - r1) * f
+                           green:g1 + (g2 - g1) * f
+                            blue:b1 + (b2 - b1) * f alpha:1];
+}
+- (void)fillGradientInPath:(UIBezierPath *)path rect:(CGRect)rect {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGContextSaveGState(ctx);
+    [path addClip];
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    NSArray *colors = @[(id)self.primaryColor.CGColor,
+                        (id)(self.gradient ? self.secondaryColor : self.primaryColor).CGColor];
+    CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+    CGContextDrawLinearGradient(ctx, grad, CGPointMake(rect.origin.x, 0),
+                                CGPointMake(rect.origin.x + rect.size.width, 0), 0);
+    CGGradientRelease(grad);
+    CGColorSpaceRelease(space);
+    CGContextRestoreGState(ctx);
+}
+- (void)drawRect:(CGRect)rect {
+    NSInteger count = (NSInteger)self.levels.count;
+    if (count == 0) return;
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGFloat w = rect.size.width, h = rect.size.height;
+
+    if (self.style == 1) { // wave (filled)
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        [path moveToPoint:CGPointMake(0, h)];
+        for (NSInteger i = 0; i < count; i++) {
+            CGFloat x = count > 1 ? w * i / (count - 1) : w / 2;
+            CGFloat y = h - (CGFloat)[self levelAt:i count:count] * h;
+            if (i == 0) [path addLineToPoint:CGPointMake(x, y)];
+            else {
+                CGFloat px = w * (i - 1) / (count - 1);
+                CGFloat py = h - (CGFloat)[self levelAt:i - 1 count:count] * h;
+                [path addQuadCurveToPoint:CGPointMake(x, y)
+                             controlPoint:CGPointMake((px + x) / 2, py)];
+            }
+        }
+        [path addLineToPoint:CGPointMake(w, h)];
+        [path closePath];
+        CGContextSetAlpha(ctx, 0.85);
+        [self fillGradientInPath:path rect:rect];
+        return;
+    }
+
+    if (self.style == 4) { // line (stroked polyline, gradient per segment)
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        CGContextSetLineWidth(ctx, MAX(2.0, h * 0.045));
+        for (NSInteger i = 1; i < count; i++) {
+            CGFloat x0 = w * (i - 1) / (count - 1);
+            CGFloat y0 = h - (CGFloat)[self levelAt:i - 1 count:count] * (h - 4) - 2;
+            CGFloat x1 = w * i / (count - 1);
+            CGFloat y1 = h - (CGFloat)[self levelAt:i count:count] * (h - 4) - 2;
+            [[self colorAtFrac:(double)i / (count - 1)] setStroke];
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, x0, y0);
+            CGContextAddLineToPoint(ctx, x1, y1);
+            CGContextStrokePath(ctx);
+        }
+        return;
+    }
+
+    if (self.style == 3) { // ring (radial bars around a circle)
+        CGPoint center = CGPointMake(w / 2, h / 2);
+        CGFloat maxR = MIN(w, h) / 2;
+        CGFloat baseR = maxR * 0.45;
+        CGFloat amp = maxR * 0.52;
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        for (NSInteger i = 0; i < count; i++) {
+            double level = [self levelAt:i count:count];
+            CGFloat angle = (CGFloat)(i / (double)count * 2 * M_PI - M_PI_2);
+            CGFloat r1 = baseR;
+            CGFloat r2 = baseR + MAX(2.0, (CGFloat)level * amp);
+            [[self colorAtFrac:(double)i / count] setStroke];
+            CGContextSetLineWidth(ctx, MAX(2.0, (2 * M_PI * baseR / count) * 0.55));
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, center.x + cos(angle) * r1, center.y + sin(angle) * r1);
+            CGContextAddLineToPoint(ctx, center.x + cos(angle) * r2, center.y + sin(angle) * r2);
+            CGContextStrokePath(ctx);
+        }
+        return;
+    }
+
+    CGFloat slot = w / count;
+    for (NSInteger i = 0; i < count; i++) {
+        double level = [self levelAt:i count:count];
+        CGFloat cx = slot * i + slot / 2;
+        [[self colorAtFrac:count > 1 ? (double)i / (count - 1) : 0] setFill];
+        if (self.style == 2) { // dots
+            CGFloat r = MAX(1.5, slot * 0.32 * (0.35 + 0.65 * level));
+            CGFloat cy = h - (CGFloat)level * (h - r * 2) - r;
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - r, cy - r, r * 2, r * 2)] fill];
+        } else if (self.style == 5) { // blocks (LED-style pixel segments)
+            NSInteger rows = 10;
+            CGFloat bw = MAX(2.0, slot * 0.72);
+            CGFloat rowH = h / rows;
+            CGFloat bh = MAX(2.0, rowH * 0.68);
+            NSInteger lit = MAX(1, (NSInteger)llround(level * rows));
+            for (NSInteger row = 0; row < lit; row++) {
+                CGFloat y = h - (row + 1) * rowH + (rowH - bh) / 2;
+                [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(cx - bw / 2, y, bw, bh)
+                                            cornerRadius:1.5] fill];
+            }
+        } else { // bars
+            CGFloat bw = MAX(2.0, slot * 0.62);
+            CGFloat bh = MAX(2.0, (CGFloat)level * h);
+            CGRect bar = CGRectMake(cx - bw / 2, h - bh, bw, bh);
+            [[UIBezierPath bezierPathWithRoundedRect:bar cornerRadius:bw / 2] fill];
+        }
+    }
+}
+@end
+
+// ---------------------------------------------------------------------------
+// Overlay controller
+// ---------------------------------------------------------------------------
+
+@interface RHController : NSObject
++ (instancetype)shared;
+- (void)start;
+- (void)applyPrefs;
+- (void)updateVisibility;
+@end
+
+// MediaRemote (private, dlopen'd)
+typedef void (*RHMRRegisterFn)(dispatch_queue_t);
+typedef void (*RHMRGetInfoFn)(dispatch_queue_t, void (^)(CFDictionaryRef));
+static RHMRGetInfoFn gMRGetInfo;
+static NSString *gMRKeyPlaybackRate;
+static NSString *gMRKeyArtworkData;
+static NSString *gMRKeyTitle;
+
+static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fallback) {
+    CFStringRef *ptr = (CFStringRef *)dlsym(handle, name);
+    if (ptr && *ptr) return (__bridge NSString *)*ptr;
+    return fallback;
+}
+
+@implementation RHController {
+    UIWindow *_window;
+    RHView *_view;
+    CADisplayLink *_link;
+    RHLevelProvider *_provider;
+    UIColor *_artworkColor;
+    NSString *_artworkTitle;
+    NSTimer *_pollTimer;
+    BOOL _springBoardActive;
+    int _lockStateToken;
+}
++ (instancetype)shared {
+    static RHController *c;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ c = [RHController new]; });
+    return c;
+}
+
+- (void)start {
+    _provider = [RHLevelProvider new];
+    _springBoardActive = YES;
+    _lockStateToken = -1;
+    notify_register_check("com.apple.springboard.lockstate", &_lockStateToken);
+    [[RHPrefs shared] reload];
+    [self setupMediaRemote];
+    [self setupWindow];
+
+    CFNotificationCenterAddObserver(
+        CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
+        RHReloadPrefsCallback, (__bridge CFStringRef)kRHReloadNotification,
+        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    // Re-evaluate visibility when the device locks/unlocks.
+    CFNotificationCenterAddObserver(
+        CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
+        RHLockStateCallback, CFSTR("com.apple.springboard.lockstate"),
+        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(appWillResignActive)
+               name:UIApplicationWillResignActiveNotification object:nil];
+    [nc addObserver:self selector:@selector(appDidBecomeActive)
+               name:UIApplicationDidBecomeActiveNotification object:nil];
+
+    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    _link.preferredFramesPerSecond = 60;
+    [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+
+    _pollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self
+                                                selector:@selector(pollNowPlaying)
+                                                userInfo:nil repeats:YES];
+    [self pollNowPlaying];
+    [self applyPrefs];
+}
+
+static void RHReloadPrefsCallback(CFNotificationCenterRef center, void *observer,
+                                  CFStringRef name, const void *object,
+                                  CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[RHPrefs shared] reload];
+        [[RHController shared] applyPrefs];
+    });
+}
+static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
+                                CFStringRef name, const void *object,
+                                CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[RHController shared] updateVisibility];
+    });
+}
+
+- (BOOL)isLocked {
+    if (_lockStateToken < 0) return NO;
+    uint64_t state = 0;
+    if (notify_get_state(_lockStateToken, &state) != NOTIFY_STATUS_OK) return NO;
+    return state != 0;
+}
+
+- (void)setupMediaRemote {
+    void *handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote",
+                          RTLD_LAZY);
+    if (!handle) return;
+    RHMRRegisterFn reg = (RHMRRegisterFn)dlsym(handle, "MRMediaRemoteRegisterForNowPlayingNotifications");
+    gMRGetInfo = (RHMRGetInfoFn)dlsym(handle, "MRMediaRemoteGetNowPlayingInfo");
+    gMRKeyPlaybackRate = RHMRStringConstant(handle, "kMRMediaRemoteNowPlayingInfoPlaybackRate",
+                                            @"kMRMediaRemoteNowPlayingInfoPlaybackRate");
+    gMRKeyArtworkData = RHMRStringConstant(handle, "kMRMediaRemoteNowPlayingInfoArtworkData",
+                                           @"kMRMediaRemoteNowPlayingInfoArtworkData");
+    gMRKeyTitle = RHMRStringConstant(handle, "kMRMediaRemoteNowPlayingInfoTitle",
+                                     @"kMRMediaRemoteNowPlayingInfoTitle");
+    if (reg) reg(dispatch_get_main_queue());
+    NSString *infoChanged = RHMRStringConstant(handle, "kMRMediaRemoteNowPlayingInfoDidChangeNotification",
+                                               @"kMRMediaRemoteNowPlayingInfoDidChangeNotification");
+    NSString *playingChanged = RHMRStringConstant(handle, "kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
+                                                  @"kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification");
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(pollNowPlaying)
+                                               name:infoChanged object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(pollNowPlaying)
+                                               name:playingChanged object:nil];
+}
+
+- (void)pollNowPlaying {
+    if (!gMRGetInfo) return;
+    __weak typeof(self) weakSelf = self;
+    gMRGetInfo(dispatch_get_main_queue(), ^(CFDictionaryRef infoRef) {
+        typeof(self) self = weakSelf;
+        if (!self) return;
+        NSDictionary *info = (__bridge NSDictionary *)infoRef;
+        NSNumber *rate = info[gMRKeyPlaybackRate];
+        self->_provider.playing = rate && rate.doubleValue > 0;
+        NSString *title = info[gMRKeyTitle];
+        NSData *artwork = info[gMRKeyArtworkData];
+        if (artwork.length && ![title isEqualToString:self->_artworkTitle]) {
+            self->_artworkTitle = title;
+            self->_artworkColor = [self averageColorOfImageData:artwork];
+        }
+        [self updateVisibility];
+    });
+}
+
+- (UIColor *)averageColorOfImageData:(NSData *)data {
+    UIImage *image = [UIImage imageWithData:data];
+    if (!image) return nil;
+    unsigned char pixel[4] = {0, 0, 0, 0};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(pixel, 1, 1, 8, 4, space,
+                                             kCGImageAlphaPremultipliedLast);
+    if (!ctx) { CGColorSpaceRelease(space); return nil; }
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 1, 1), image.CGImage);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(space);
+    CGFloat r = pixel[0] / 255.0, g = pixel[1] / 255.0, b = pixel[2] / 255.0;
+    CGFloat maxC = MAX(MAX(r, g), b);
+    if (maxC > 0.01 && maxC < 0.45) {
+        CGFloat f = 0.45 / maxC;
+        r = MIN(1, r * f); g = MIN(1, g * f); b = MIN(1, b * f);
+    }
+    return [UIColor colorWithRed:r green:g blue:b alpha:1];
+}
+
+- (void)setupWindow {
+    CGRect screen = UIScreen.mainScreen.bounds;
+    UIWindowScene *scene = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
+    }
+    _window = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                    : [[UIWindow alloc] initWithFrame:screen];
+    _window.frame = screen;
+    _window.windowLevel = UIWindowLevelStatusBar + 9000;
+    _window.backgroundColor = UIColor.clearColor;
+    _window.userInteractionEnabled = NO;
+
+    UIViewController *vc = [UIViewController new];
+    vc.view.backgroundColor = UIColor.clearColor;
+    vc.view.userInteractionEnabled = NO;
+    _window.rootViewController = vc;
+
+    _view = [[RHView alloc] initWithFrame:CGRectZero];
+    [vc.view addSubview:_view];
+
+    UIPanGestureRecognizer *pan =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    [_view addGestureRecognizer:pan];
+
+    _window.hidden = NO;
+}
+
+- (UIColor *)resolvedColor {
+    RHPrefs *p = RHPrefs.shared;
+    if ([p.color isEqualToString:@"custom"]) {
+        return [UIColor colorWithRed:p.colorR / 255.0 green:p.colorG / 255.0
+                                blue:p.colorB / 255.0 alpha:1];
+    }
+    if ([p.color isEqualToString:@"artwork"]) {
+        return _artworkColor ?: UIColor.whiteColor;
+    }
+    static NSDictionary<NSString *, UIColor *> *presets;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        presets = @{
+            @"white": UIColor.whiteColor, @"black": UIColor.blackColor,
+            @"red": UIColor.systemRedColor, @"orange": UIColor.systemOrangeColor,
+            @"yellow": UIColor.systemYellowColor, @"green": UIColor.systemGreenColor,
+            @"cyan": UIColor.systemCyanColor, @"blue": UIColor.systemBlueColor,
+            @"purple": UIColor.systemPurpleColor, @"pink": UIColor.systemPinkColor,
+        };
+    });
+    return presets[p.color] ?: UIColor.whiteColor;
+}
+
+- (void)applyPrefs {
+    RHPrefs *p = RHPrefs.shared;
+    CGRect screen = UIScreen.mainScreen.bounds;
+    CGFloat w = MIN((CGFloat)p.width, screen.size.width);
+    CGFloat h = (CGFloat)p.height;
+    CGFloat cx = screen.size.width * (CGFloat)p.posX / 100.0;
+    CGFloat cy = screen.size.height * (CGFloat)p.posY / 100.0;
+    _view.frame = CGRectMake(cx - w / 2, cy - h / 2, w, h);
+    _view.style = p.style;
+    _view.mirror = p.mirror;
+    _view.gradient = p.gradient;
+    _view.alpha = (CGFloat)p.opacity / 100.0;
+    _window.userInteractionEnabled = p.draggable;
+    _window.rootViewController.view.userInteractionEnabled = p.draggable;
+    _view.userInteractionEnabled = p.draggable;
+    [self updateVisibility];
+}
+
+- (void)updateVisibility {
+    RHPrefs *p = RHPrefs.shared;
+    BOOL locked = [self isLocked];
+    BOOL inScope;
+    switch (p.displayScope) {
+        case 0:  inScope = _springBoardActive && !locked; break; // home only
+        case 2:  inScope = YES; break;                           // always (best effort)
+        default: inScope = _springBoardActive || locked; break;  // home + lock
+    }
+    BOOL shouldShow = p.enabled && inScope &&
+                      (_provider.playing || p.showWhenPaused || p.draggable);
+    _window.hidden = !shouldShow;
+    _link.paused = !shouldShow;
+}
+
+- (void)appWillResignActive { _springBoardActive = NO; [self updateVisibility]; }
+- (void)appDidBecomeActive {
+    _springBoardActive = YES;
+    [self pollNowPlaying];
+    [self updateVisibility];
+}
+
+- (void)tick:(CADisplayLink *)link {
+    RHPrefs *p = RHPrefs.shared;
+    _view.levels = [_provider levelsForCount:p.bars time:link.timestamp
+                                 sensitivity:p.sensitivity];
+    if (!_provider.playing && p.showWhenPaused) {
+        NSMutableArray *wave = [NSMutableArray array];
+        for (NSInteger i = 0; i < p.bars; i++) {
+            double v = 0.10 + 0.06 * sin(link.timestamp * 2.0 + i * 0.55);
+            [wave addObject:@(v)];
+        }
+        _view.levels = wave;
+    }
+    _view.primaryColor = [self resolvedColor];
+    _view.secondaryColor = [UIColor colorWithRed:p.color2R / 255.0 green:p.color2G / 255.0
+                                            blue:p.color2B / 255.0 alpha:1];
+    [_view setNeedsDisplay];
+    static CFTimeInterval lastCheck;
+    if (link.timestamp - lastCheck > 0.5) {
+        lastCheck = link.timestamp;
+        [self updateVisibility];
+    }
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    if (!RHPrefs.shared.draggable) return;
+    CGPoint translation = [pan translationInView:_window];
+    _view.center = CGPointMake(_view.center.x + translation.x,
+                               _view.center.y + translation.y);
+    [pan setTranslation:CGPointZero inView:_window];
+    if (pan.state == UIGestureRecognizerStateEnded ||
+        pan.state == UIGestureRecognizerStateCancelled) {
+        CGRect screen = UIScreen.mainScreen.bounds;
+        double x = _view.center.x / screen.size.width * 100.0;
+        double y = _view.center.y / screen.size.height * 100.0;
+        [RHPrefs.shared writePosX:x posY:y];
+        [self applyPrefs];
+    }
+}
+@end
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+__attribute__((constructor))
+static void RHInit(void) {
+    @autoreleasepool {
+        NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
+        if (![bundleID isEqualToString:@"com.apple.springboard"]) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [[RHController shared] start];
+        });
+    }
+}
