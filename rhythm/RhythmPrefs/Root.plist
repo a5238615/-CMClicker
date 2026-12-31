@@ -377,6 +377,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>律动为更真实的模拟频谱：分频段包络、鼓点瞬态与峰值回落，由播放状态驱动，非真实音频采样。</string>
 			<key>label</key>
 			<string>效果</string>
 		</dict>
@@ -502,7 +504,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.0.5 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）</string>
+			<string>Rhythm 1.1.0 · com.suifeng.rhythm · 更真实的模拟律动</string>
 			<key>label</key>
 			<string></string>
 		</dict>

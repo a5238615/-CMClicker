@@ -79,6 +79,7 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"gradient", @"color2R", @"color2G", @"color2B",
         @"opacity", @"sensitivity", @"mirror", @"showWhenPaused",
         @"draggable", @"displayScope",
+        @"realAudio", // legacy key from an unreleased build; cleared on reset
     ];
 }
 
@@ -201,7 +202,9 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow sliderRow:@"第二色 绿 G" key:@"color2G" min:0 max:255 default:45 integer:YES],
             [RHRow sliderRow:@"第二色 蓝 B" key:@"color2B" min:0 max:255 default:149 integer:YES],
         ]],
-        [RHSection section:@"效果" footer:nil rows:@[
+        [RHSection section:@"效果"
+                    footer:@"律动为更真实的模拟频谱：分频段包络、鼓点瞬态与峰值回落，由播放状态驱动，非真实音频采样。"
+                      rows:@[
             [RHRow sliderRow:@"不透明度 %" key:@"opacity" min:10 max:100 default:90 integer:NO],
             [RHRow sliderRow:@"灵敏度 %" key:@"sensitivity" min:10 max:200 default:100 integer:NO],
             [RHRow switchRow:@"左右镜像" key:@"mirror" default:YES],
@@ -211,7 +214,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.0.5 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）"
+                    footer:@"Rhythm 1.1.0 · com.suifeng.rhythm · 更真实的模拟律动"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],

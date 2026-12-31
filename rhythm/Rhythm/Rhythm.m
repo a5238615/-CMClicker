@@ -1,9 +1,12 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
-// v1: simulated spectrum animation driven by MediaRemote playback state
-// (not real audio data). The level provider is isolated so a real audio
-// source can replace the simulated levels later.
+// v1.1.0: much more realistic simulated spectrum — separate
+// bass/mid/high envelopes, beat transients with random accents and
+// occasional fills, slow phrase dynamics, neighbour correlation,
+// fast attack / slow release and gravity peak-fall. This is still
+// simulation driven by playback state, not real audio sampling.
+// Playback state and artwork color come from MediaRemote.
 // Settings: prefs domain com.suifeng.rhythm, reloaded live via the Darwin
 // notification com.suifeng.rhythm/ReloadPrefs.
 
@@ -104,7 +107,17 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 @end
 
 // ---------------------------------------------------------------------------
-// Level provider (simulated in v1; swap for real audio data later)
+// Level provider (v1.1.0): realistic simulated spectrum.
+//
+// No audio is sampled. The simulation layers separate bass / mid /
+// high envelopes over a beat grid (~115-130 BPM with slight tempo
+// drift): kick-like bass transients with random per-beat accents,
+// offbeat high-frequency ticks, occasional stronger fill beats and
+// slow phrase-level dynamics swells, so it breathes like music
+// instead of looping like a sine wave. Neighbouring bands are
+// correlated (real spectra are smooth across frequency), then each
+// bar runs fast attack / slow release with a peak-hold that falls
+// under gravity. All output is clamped to 0-1.
 // ---------------------------------------------------------------------------
 
 @interface RHLevelProvider : NSObject
@@ -115,39 +128,112 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 
 @implementation RHLevelProvider {
     NSMutableArray<NSNumber *> *_smoothed;
+    NSMutableArray<NSNumber *> *_peaks;
     NSMutableArray<NSNumber *> *_seeds;
+    double _beatPhase;      // 0-1 within the current beat
+    double _beatInterval;   // seconds per beat, drifts slowly
+    double _beatAccent;     // random strength of the current beat
+    NSInteger _beatCount;
+    double _dynamics;       // slow phrase swell, ~0.65-1.15
+    double _dynamicsTarget;
+    CFTimeInterval _nextDynamicsAt;
+    CFTimeInterval _lastT;
 }
 - (instancetype)init {
     if ((self = [super init])) {
         _smoothed = [NSMutableArray array];
+        _peaks = [NSMutableArray array];
         _seeds = [NSMutableArray array];
         for (int i = 0; i < 64; i++) {
             [_smoothed addObject:@0];
+            [_peaks addObject:@0];
             [_seeds addObject:@((double)arc4random_uniform(1000) / 1000.0)];
         }
+        _beatInterval = 0.49; // ~122 BPM
+        _beatAccent = 1.0;
+        _dynamics = 0.9;
+        _dynamicsTarget = 0.9;
     }
     return self;
 }
+
 - (NSArray<NSNumber *> *)levelsForCount:(NSInteger)count time:(CFTimeInterval)t
                             sensitivity:(double)sensitivity {
-    double beatT = fmod(t * 2.1, 1.0);
-    double envelope = exp(-beatT * 4.5) * 0.75 + 0.25;
-    double scale = sensitivity / 100.0;
-    NSMutableArray<NSNumber *> *out = [NSMutableArray arrayWithCapacity:count];
+    count = MIN(MAX(count, 1), 64);
+    if (!isfinite(sensitivity)) sensitivity = 100;
+    double scale = RHClamp(sensitivity, 10, 200) / 100.0;
+    double dt = _lastT > 0 ? MIN(MAX(t - _lastT, 0.0), 0.1) : 0.016;
+    _lastT = t;
+
+    double beat = 0, offbeat = 0;
+    if (self.playing) {
+        // Beat grid with per-beat random accent; every ~16 beats a
+        // stronger fill, and the tempo drifts a little over time.
+        _beatPhase += dt / _beatInterval;
+        if (_beatPhase >= 1.0) {
+            _beatPhase -= floor(_beatPhase);
+            _beatCount++;
+            _beatAccent = 0.55 + (double)arc4random_uniform(700) / 1000.0;
+            if (_beatCount % 16 == 15) _beatAccent *= 1.35; // fill
+            if (_beatCount % 32 == 0) {
+                _beatInterval = 0.46 + (double)arc4random_uniform(60) / 1000.0;
+            }
+        }
+        beat = exp(-_beatPhase * 6.0) * _beatAccent;
+        double offbeatPhase = fmod(_beatPhase + 0.5, 1.0);
+        offbeat = exp(-offbeatPhase * 9.0) * 0.45;
+        // Phrase dynamics: ease toward a new swell target every
+        // few seconds so verses/choruses feel different.
+        if (t >= _nextDynamicsAt) {
+            _nextDynamicsAt = t + 3.0 + (double)arc4random_uniform(4000) / 1000.0;
+            _dynamicsTarget = 0.65 + (double)arc4random_uniform(500) / 1000.0;
+        }
+        _dynamics += (_dynamicsTarget - _dynamics) * MIN(dt * 0.35, 1.0);
+    }
+
+    NSMutableArray<NSNumber *> *targets = [NSMutableArray arrayWithCapacity:count];
     for (NSInteger i = 0; i < count; i++) {
         double frac = count > 1 ? (double)i / (double)(count - 1) : 0;
-        double shape = 1.0 - frac * 0.55;
         double seed = _seeds[i % 64].doubleValue;
-        double wave = 0.5 + 0.5 * sin(t * (3.0 + seed * 7.0) + seed * 40.0 + frac * 9.0);
-        double wave2 = 0.5 + 0.5 * sin(t * (11.0 + seed * 13.0) + frac * 22.0);
-        double target = self.playing
-            ? RHClamp((0.18 + 0.82 * wave * wave2) * envelope * shape * scale, 0.02, 1.0)
+        // Bass: kick transient concentrated at the low end.
+        double bass = exp(-frac * 3.2) * (0.35 + 0.85 * beat);
+        // Mid: melodic body, slowly wandering per band.
+        double mid = exp(-pow((frac - 0.42) / 0.30, 2)) *
+                     (0.30 + 0.45 * (0.5 + 0.5 * sin(t * (2.2 + seed * 3.0) + seed * 31.0)));
+        // High: hats on the offbeat plus fast shimmer.
+        double high = pow(frac, 1.6) *
+                      (0.18 + 0.55 * offbeat) *
+                      (0.5 + 0.5 * sin(t * (9.0 + seed * 11.0) + frac * 26.0));
+        double sparkle = 0.10 * (0.5 + 0.5 * sin(t * (17.0 + seed * 19.0) + seed * 57.0));
+        double v = self.playing
+            ? RHClamp((bass + mid + high + sparkle) * 0.72 * _dynamics * scale, 0.02, 1.0)
             : 0.0;
+        [targets addObject:@(v)];
+    }
+    // Neighbour correlation: real spectra are smooth across bands.
+    NSMutableArray<NSNumber *> *raw = [NSMutableArray arrayWithCapacity:count];
+    for (NSInteger i = 0; i < count; i++) {
+        double v = targets[i].doubleValue * 0.62;
+        if (i > 0) v += targets[i - 1].doubleValue * 0.19;
+        if (i + 1 < count) v += targets[i + 1].doubleValue * 0.19;
+        [raw addObject:@(RHClamp(v, 0.0, 1.0))];
+    }
+    // Fast attack, slow release, peak-hold with gravity fall.
+    NSMutableArray<NSNumber *> *out = [NSMutableArray arrayWithCapacity:count];
+    for (NSInteger i = 0; i < count; i++) {
+        double target = raw[i].doubleValue;
         double cur = _smoothed[i % 64].doubleValue;
-        double coeff = target > cur ? 0.55 : 0.18;
+        double coeff = target > cur ? 0.68 : 0.20;
         cur += (target - cur) * coeff;
+        if (!isfinite(cur)) cur = 0;
+        cur = RHClamp(cur, 0.0, 1.0);
         _smoothed[i % 64] = @(cur);
-        [out addObject:@(cur)];
+        double peak = _peaks[i % 64].doubleValue;
+        peak = MAX(cur, peak - 0.012 - peak * 0.03);
+        if (!isfinite(peak)) peak = cur;
+        peak = RHClamp(peak, 0.0, 1.0);
+        _peaks[i % 64] = @(peak);
+        [out addObject:@(RHClamp(MAX(cur, peak * 0.92), 0.0, 1.0))];
     }
     return out;
 }
