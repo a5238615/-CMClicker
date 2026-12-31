@@ -1,6 +1,7 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.2.7: new style 7 center diffusion (ripples from center outward).
 // v1.2.6: back to the v1.2.2 baseline (real-audio wiring, simulation
 // underlay, status line, adaptive color) with small safe tuning only:
 // bars style + modest gain on the Mitsuha config, simulation dimmed
@@ -37,7 +38,7 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 
 @interface RHPrefs : NSObject
 @property (nonatomic) BOOL enabled;
-@property (nonatomic) NSInteger style;        // 0 bars 1 wave 2 dots 3 ring 4 line 5 blocks 6 capsule
+@property (nonatomic) NSInteger style;        // 0 bars 1 wave 2 dots 3 ring 4 line 5 blocks 6 capsule 7 center diffusion
 @property (nonatomic) double posX;            // 0-100, center, % of screen width
 @property (nonatomic) double posY;            // 0-100, center, % of screen height
 @property (nonatomic) double width;           // pt
@@ -84,7 +85,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 - (void)reload {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
     _enabled        = RHBoolPref(@"enabled", YES);
-    _style          = (NSInteger)RHClamp(RHDoublePref(@"style", 0), 0, 6);
+    _style          = (NSInteger)RHClamp(RHDoublePref(@"style", 0), 0, 7);
     _posX           = RHClamp(RHDoublePref(@"posX", 50), 0, 100);
     _posY           = RHClamp(RHDoublePref(@"posY", 82), 0, 100);
     _width          = RHClamp(RHDoublePref(@"width", 320), 50, 430);
@@ -286,7 +287,8 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 @end
 
 // ---------------------------------------------------------------------------
-// Rendering view — styles: 0 bars, 1 wave, 2 dots, 3 ring, 4 line, 5 blocks, 6 capsule
+// Rendering view — styles: 0 bars, 1 wave, 2 dots, 3 ring, 4 line,
+// 5 blocks, 6 capsule, 7 center diffusion (v1.2.7)
 // ---------------------------------------------------------------------------
 
 
@@ -375,7 +377,14 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic) double simAlpha;      // simulation layer alpha (dimmed under real view)
 @end
 
-@implementation RHView
+@implementation RHView {
+    // Level history for center diffusion (style 7): snapshots of the
+    // spectrum with timestamps, so columns farther from the center
+    // can replay the center's motion with a distance-based delay —
+    // a drum hit jumps at the center first, then the ripple travels
+    // outward to both sides with natural attenuation.
+    NSMutableArray<NSDictionary *> *_history;
+}
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = UIColor.clearColor;
@@ -386,8 +395,63 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         _levels = @[];
         _bgLuminance = -1;
         _simAlpha = 1.0;
+        _history = [NSMutableArray array];
     }
     return self;
+}
+- (void)setLevels:(NSArray<NSNumber *> *)levels {
+    _levels = [levels copy];
+    if (!_levels.count) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    // Throttle snapshots to ~60 Hz and keep just over the maximum
+    // diffusion delay (0.5 s) of history.
+    NSDictionary *last = _history.lastObject;
+    if (last && now - [last[@"t"] doubleValue] < 0.012) {
+        _history[_history.count - 1] = @{@"t": @(now), @"levels": _levels};
+    } else {
+        [_history addObject:@{@"t": @(now), @"levels": _levels}];
+    }
+    while (_history.count > 2 &&
+           now - [_history.firstObject[@"t"] doubleValue] > 0.7) {
+        [_history removeObjectAtIndex:0];
+    }
+}
+// Center-diffusion level for column i: replay the spectrum from
+// (distance * 0.45 s) ago. Center columns lead, edge columns lag,
+// amplitude decays with distance. Mirror on = strict symmetry;
+// mirror off = slight left/right delay asymmetry, still diffusing
+// from the center.
+- (double)diffusionLevelAt:(NSInteger)i count:(NSInteger)count {
+    if (!count || !self.levels.count) return 0;
+    double frac = count > 1 ? (double)i / (double)(count - 1) : 0.5;
+    double dist = fabs(frac - 0.5) * 2.0; // 0 center, 1 edge
+    double side = frac < 0.5 ? (self.mirror ? 1.0 : 0.88)
+                             : (self.mirror ? 1.0 : 1.12);
+    double delay = dist * 0.45 * side;
+    CFTimeInterval target = CACurrentMediaTime() - delay;
+    NSArray<NSNumber *> *snap = self.levels;
+    for (NSDictionary *entry in _history) {
+        if ([entry[@"t"] doubleValue] <= target) snap = entry[@"levels"];
+        else break;
+    }
+    if (!snap.count) snap = self.levels;
+    // Spectrum index by distance: center = bass, edges = treble.
+    NSInteger idx = (NSInteger)llround(dist * (double)(snap.count - 1));
+    idx = MIN(MAX(idx, 0), (NSInteger)snap.count - 1);
+    double local = snap[idx].doubleValue;
+    // Delayed overall energy (bass-weighted) carries the ripple.
+    double energy = 0, weight = 0;
+    for (NSInteger j = 0; j < (NSInteger)snap.count; j++) {
+        double wgt = 1.0 - 0.6 * (snap.count > 1
+            ? (double)j / (double)(snap.count - 1) : 0);
+        energy += snap[j].doubleValue * wgt;
+        weight += wgt;
+    }
+    energy = weight > 0 ? energy / weight : 0;
+    double atten = 1.0 - 0.32 * dist;
+    double v = (0.62 * local + 0.58 * energy) * atten;
+    if (!isfinite(v)) v = 0;
+    return RHClamp(v, 0.0, 1.0);
 }
 - (double)levelAt:(NSInteger)i count:(NSInteger)count {
     NSInteger idx = i;
@@ -521,11 +585,27 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 
     CGFloat slot = w / count;
     for (NSInteger i = 0; i < count; i++) {
-        double level = [self levelAt:i count:count];
+        BOOL diffusion = (self.style == 7);
+        double level = diffusion ? [self diffusionLevelAt:i count:count]
+                                 : [self levelAt:i count:count];
         CGFloat cx = slot * i + slot / 2;
-        UIColor *col = [self colorAtFrac:count > 1 ? (double)i / (count - 1) : 0];
+        // Diffusion colors radiate by distance from the center too
+        // (rainbow/gradient spread outward with the ripple).
+        double colorFrac = diffusion
+            ? fabs((count > 1 ? (double)i / (double)(count - 1) : 0.5) - 0.5) * 2.0
+            : (count > 1 ? (double)i / (double)(count - 1) : 0);
+        UIColor *col = [self colorAtFrac:colorFrac];
         [col setFill];
-        if (self.style == 6) { // capsule: translucent track + centered capsule fill
+        if (diffusion) { // center diffusion: centered capsules, faint track
+            CGFloat bw = MAX(3.0, slot * 0.58);
+            CGRect track = CGRectMake(cx - bw / 2, 1, bw, h - 2);
+            [[col colorWithAlphaComponent:0.14] setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:track cornerRadius:bw / 2] fill];
+            CGFloat fh = MAX(bw, (CGFloat)level * (h - 2));
+            CGRect fill = CGRectMake(cx - bw / 2, (h - fh) / 2, bw, fh);
+            [col setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:fill cornerRadius:bw / 2] fill];
+        } else if (self.style == 6) { // capsule: translucent track + centered capsule fill
             CGFloat bw = MAX(3.0, slot * 0.58);
             CGRect track = CGRectMake(cx - bw / 2, 1, bw, h - 2);
             [[col colorWithAlphaComponent:0.18] setFill];

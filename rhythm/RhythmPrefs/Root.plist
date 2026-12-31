@@ -56,6 +56,7 @@
 				<string>线条</string>
 				<string>块状</string>
 				<string>胶囊</string>
+				<string>中心扩散</string>
 			</array>
 			<key>validValues</key>
 			<array>
@@ -66,6 +67,7 @@
 				<integer>4</integer>
 				<integer>5</integer>
 				<integer>6</integer>
+				<integer>7</integer>
 			</array>
 		</dict>
 		<dict>
@@ -542,7 +544,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.2.6 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
+			<string>Rhythm 1.2.7 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
 			<key>label</key>
 			<string></string>
 		</dict>

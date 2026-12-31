@@ -177,8 +177,8 @@ static NSArray<RHSection *> *RHBuildSections(void) {
         ]],
         [RHSection section:@"种类" footer:nil rows:@[
             [RHRow choiceRow:@"律动种类" key:@"style"
-                      titles:@[@"条形", @"波浪", @"圆点", @"环形", @"线条", @"块状", @"胶囊"]
-                      values:@[@0, @1, @2, @3, @4, @5, @6] default:@0],
+                      titles:@[@"条形", @"波浪", @"圆点", @"环形", @"线条", @"块状", @"胶囊", @"中心扩散"]
+                      values:@[@0, @1, @2, @3, @4, @5, @6, @7] default:@0],
         ]],
         [RHSection section:@"位置"
                     footer:@"横向/纵向为律动中心在屏幕上的百分比位置；也可以在主屏幕上直接按住律动任意拖动，松手自动保存。律动以外的区域触摸穿透，不影响点图标和翻页。"
@@ -224,7 +224,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.2.6 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.2.7 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
