@@ -1,4 +1,4 @@
-# Rhythm 律动 1.2.1
+# Rhythm 律动 1.2.2
 
 独立音乐律动越狱插件（不依赖 Solo），RootHide 原生包 `iphoneos-arm64e`，
 适用于 iPhone 15 Pro Max / iOS 17.3.1 / Relaxin。
@@ -8,7 +8,10 @@
   律动以外的触摸穿透到主屏幕，不挡点图标/翻页
 - 大小：宽度、高度、条数
 - 颜色：跟随封面 / 彩虹渐变（按位置取色、缓慢流动，选它时双色渐变不生效）/
-  预设色 / 自定义 RGB，渐变开关 + 第二组 RGB
+  预设色 / 自定义 RGB，渐变开关 + 第二组 RGB；
+  自适应背景开关（默认开，键 `adaptiveColor`）：采样律动区域背后的
+  壁纸亮度，保留色相把颜色压暗/提亮到对比度 ≥3 并加反差描边光晕，
+  避免与背景同色看不见；真实音频视图用 layer 阴影描边。关掉恢复原色
 - 种类：条形、波浪、圆点、环形、线条、块状、胶囊
 - 其它：启用开关、不透明度、灵敏度、左右镜像、暂停时显示、
   显示范围（仅主屏幕 / 主屏幕+锁屏 / 始终显示）、注销重启、恢复默认
@@ -39,4 +42,4 @@ lockstate 通知判断锁定，并轮询 `_accessibilityFrontMostApplication`
 
 1.2.0 探测的库文件名写错（实际为 libmitsuhaforever.dylib）、未调用 initializeViewWithFrame: 创建视图、且受 Mitsuha 显示开关影响，真实音频从未接上。1.2.1 修复全部三处并在设置页「效果」分区显示真实音频状态（已接通/未检测到及失败环节）。Mitsuha 自己的显示开关可以全关。
 
-MitsuhaSix 本体为 MIT 开源（github.com/ryannair05/MitsuhaSix），但真正采集音频的 AudioSnapshotServer2 与 libmitsuha6 无公开源码，无法随包源码编译集成，也不捆绑第三方预编译二进制。Rhythm 1.2.1 改为运行时探测 libmitsuha6：装有 Mitsuha 6（Chariz 源 https://repo.chariz.com，依赖会自动装齐；RootHide 可能需 RootHide Patcher 转换 rootless 包）时嵌入其真实音频律动视图，位置/大小/拖动/显示范围仍由 Rhythm 控制；未装时自动回退模拟频谱。设置页「真实音频」开关可关。
+MitsuhaSix 本体为 MIT 开源（github.com/ryannair05/MitsuhaSix），但真正采集音频的 AudioSnapshotServer2 与 libmitsuha6 无公开源码，无法随包源码编译集成，也不捆绑第三方预编译二进制。Rhythm 改为运行时探测 libmitsuha6：装有 Mitsuha 6（Chariz 源 https://repo.chariz.com，依赖会自动装齐；RootHide 可能需 RootHide Patcher 转换 rootless 包）时嵌入其真实音频律动视图，位置/大小/拖动/显示范围仍由 Rhythm 控制；未装时自动回退模拟频谱。设置页「真实音频」开关可关。

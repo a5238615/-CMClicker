@@ -1,6 +1,8 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.2.2: adaptive color vs background (see RHAdaptColor) so the
+// rhythm never blends into a same-colored wallpaper/background.
 // v1.2.1: real audio via libmitsuhaforever (libmitsuha6 pkg) when
 // installed (see probeRealAudio); status written to realAudioStatus pref;
 // otherwise the v1.1.0 realistic simulated spectrum — separate
@@ -48,6 +50,7 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) BOOL draggable; // legacy key, kept for compat; dragging is always on (v1.0.4)
 @property (nonatomic) NSInteger displayScope; // 0 home only, 1 home+lock, 2 always
 @property (nonatomic) BOOL realAudio; // use libmitsuha6 real audio when available
+@property (nonatomic) BOOL adaptiveColor; // keep color contrasting with background
 + (instancetype)shared;
 - (void)reload;
 - (void)writePosX:(double)x posY:(double)y;
@@ -99,6 +102,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     _draggable      = RHBoolPref(@"draggable", NO);
     _displayScope   = (NSInteger)RHClamp(RHDoublePref(@"displayScope", 1), 0, 2);
     _realAudio      = RHBoolPref(@"realAudio", YES);
+    _adaptiveColor  = RHBoolPref(@"adaptiveColor", YES);
 }
 - (void)writePosX:(double)x posY:(double)y {
     _posX = RHClamp(x, 0, 100);
@@ -248,6 +252,78 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 // Rendering view — styles: 0 bars, 1 wave, 2 dots, 3 ring, 4 line, 5 blocks, 6 capsule
 // ---------------------------------------------------------------------------
 
+
+// ---------------------------------------------------------------------------
+// Adaptive color (v1.2.2): keep the user's hue, push brightness away
+// from the background until the WCAG contrast ratio is >= 3 (large
+// graphics), plus a contrasting halo/outline as a safety net. The
+// controller samples the wallpaper luminance behind the rhythm frame
+// (see sampleBackgroundLuminance); -1 means unknown, in which case we
+// assume a mid background and still add the outline.
+// ---------------------------------------------------------------------------
+
+static double RHLinearChannel(double c) {
+    c = RHClamp(c, 0, 1);
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+static double RHLuminanceRGB(double r, double g, double b) {
+    return 0.2126 * RHLinearChannel(r) + 0.7152 * RHLinearChannel(g) +
+           0.0722 * RHLinearChannel(b);
+}
+static double RHContrastRatio(double lumA, double lumB) {
+    double hi = MAX(lumA, lumB), lo = MIN(lumA, lumB);
+    return (hi + 0.05) / (lo + 0.05);
+}
+static UIColor *RHAdaptColor(UIColor *color, double bgLuminance) {
+    if (!color) return color;
+    double bg = bgLuminance < 0 ? 0.18 : RHClamp(bgLuminance, 0, 1);
+    CGFloat r, g, b, a;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) return color;
+    if (RHContrastRatio(RHLuminanceRGB(r, g, b), bg) >= 3.0) return color;
+    CGFloat hue, sat, bri;
+    if (![color getHue:&hue saturation:&sat brightness:&bri alpha:&a]) return color;
+    // Push brightness away from the background: colors already
+    // brighter than the background get brighter, darker ones get
+    // darker (keeps saturated colors vivid on mid backgrounds). If
+    // that direction cannot reach the target, try the other way.
+    // Brightening desaturates a little at the top end so dark
+    // saturated colors can actually reach the contrast target.
+    BOOL firstDarken = RHLuminanceRGB(r, g, b) < bg;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        BOOL darken = attempt == 0 ? firstDarken : !firstDarken;
+        double lo = darken ? 0.0 : bri, hi = darken ? bri : 1.0;
+        UIColor *best = nil;
+        for (int i = 0; i < 24; i++) {
+            double mid = (lo + hi) / 2.0;
+            double s2 = sat;
+            if (!darken && mid > 0.85) s2 = sat * (1.0 - (mid - 0.85) / 0.15 * 0.55);
+            UIColor *cand = [UIColor colorWithHue:hue saturation:s2
+                                       brightness:mid alpha:a];
+            CGFloat cr, cg, cb, ca;
+            [cand getRed:&cr green:&cg blue:&cb alpha:&ca];
+            BOOL ok = RHContrastRatio(RHLuminanceRGB(cr, cg, cb), bg) >= 3.0;
+            if (ok) {
+                best = cand;
+                if (darken) lo = mid; else hi = mid;
+            } else {
+                if (darken) hi = mid; else lo = mid;
+            }
+        }
+        if (best) return best;
+    }
+    // Extreme fallback: near-black on light bg, near-white on dark bg,
+    // keeping a hint of the original hue.
+    return bg >= 0.10 ? [UIColor colorWithHue:hue saturation:MIN(sat, 0.6)
+                                   brightness:0.08 alpha:a]
+                      : [UIColor colorWithHue:hue saturation:sat * 0.35
+                                   brightness:1.0 alpha:a];
+}
+static UIColor *RHOutlineColor(double bgLuminance) {
+    double bg = bgLuminance < 0 ? 0.18 : RHClamp(bgLuminance, 0, 1);
+    return bg >= 0.10 ? [UIColor colorWithWhite:0 alpha:0.55]
+                      : [UIColor colorWithWhite:1 alpha:0.55];
+}
+
 @interface RHView : UIView
 @property (nonatomic, strong) NSArray<NSNumber *> *levels;
 @property (nonatomic, strong) UIColor *primaryColor;
@@ -257,6 +333,8 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 @property (nonatomic) double huePhase; // 0-1, slowly advances for rainbow flow
 @property (nonatomic) NSInteger style;
 @property (nonatomic) BOOL mirror;
+@property (nonatomic) BOOL adaptiveColor;   // contrast vs background (v1.2.2)
+@property (nonatomic) double bgLuminance;   // 0-1, -1 = unknown
 @end
 
 @implementation RHView
@@ -268,6 +346,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
         _primaryColor = UIColor.whiteColor;
         _secondaryColor = UIColor.systemPinkColor;
         _levels = @[];
+        _bgLuminance = -1;
     }
     return self;
 }
@@ -282,21 +361,26 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     return self.levels.count ? self.levels[idx].doubleValue : 0;
 }
 - (UIColor *)colorAtFrac:(double)frac {
+    UIColor *base;
     if (self.rainbow) {
         double hue = frac + self.huePhase;
         hue -= floor(hue);
-        return [UIColor colorWithHue:hue saturation:0.85 brightness:1.0 alpha:1];
+        base = [UIColor colorWithHue:hue saturation:0.85 brightness:1.0 alpha:1];
+    } else if (!self.gradient) {
+        base = self.primaryColor;
+    } else {
+        CGFloat r1, g1, b1, a1, r2, g2, b2, a2;
+        if (![self.primaryColor getRed:&r1 green:&g1 blue:&b1 alpha:&a1] ||
+            ![self.secondaryColor getRed:&r2 green:&g2 blue:&b2 alpha:&a2]) {
+            base = self.primaryColor;
+        } else {
+            double f = RHClamp(frac, 0, 1);
+            base = [UIColor colorWithRed:r1 + (r2 - r1) * f
+                                   green:g1 + (g2 - g1) * f
+                                    blue:b1 + (b2 - b1) * f alpha:1];
+        }
     }
-    if (!self.gradient) return self.primaryColor;
-    CGFloat r1, g1, b1, a1, r2, g2, b2, a2;
-    if (![self.primaryColor getRed:&r1 green:&g1 blue:&b1 alpha:&a1] ||
-        ![self.secondaryColor getRed:&r2 green:&g2 blue:&b2 alpha:&a2]) {
-        return self.primaryColor;
-    }
-    double f = RHClamp(frac, 0, 1);
-    return [UIColor colorWithRed:r1 + (r2 - r1) * f
-                           green:g1 + (g2 - g1) * f
-                            blue:b1 + (b2 - b1) * f alpha:1];
+    return self.adaptiveColor ? RHAdaptColor(base, self.bgLuminance) : base;
 }
 - (void)fillGradientInPath:(UIBezierPath *)path rect:(CGRect)rect {
     CGContextRef ctx = UIGraphicsGetCurrentContext();
@@ -311,8 +395,8 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
         }
         colors = stops;
     } else {
-        colors = @[(id)self.primaryColor.CGColor,
-                   (id)(self.gradient ? self.secondaryColor : self.primaryColor).CGColor];
+        colors = @[(id)[self colorAtFrac:0].CGColor,
+                   (id)[self colorAtFrac:1].CGColor];
     }
     CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
     CGContextDrawLinearGradient(ctx, grad, CGPointMake(rect.origin.x, 0),
@@ -326,6 +410,12 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     if (count == 0) return;
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     CGFloat w = rect.size.width, h = rect.size.height;
+    if (self.adaptiveColor) {
+        // Contrasting halo so shapes stay visible even where the
+        // background is busy / multi-colored.
+        CGContextSetShadowWithColor(ctx, CGSizeZero, 3.0,
+                                    RHOutlineColor(self.bgLuminance).CGColor);
+    }
 
     if (self.style == 1) { // wave (filled)
         UIBezierPath *path = [UIBezierPath bezierPath];
@@ -566,6 +656,10 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     BOOL _coverVisible;
     BOOL _coverIsLockSession;
     __weak UIViewController *_coverVC;
+    double _bgLuminance;       // sampled wallpaper luminance, -1 unknown
+    CFTimeInterval _bgSampleTime;
+    CGRect _bgSampleFrame;
+    NSInteger _bgSampleState;
 }
 + (instancetype)shared {
     static RHController *c;
@@ -576,6 +670,8 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
 
 - (void)start {
     _provider = [RHLevelProvider new];
+    _bgLuminance = -1;
+    _bgSampleState = -1;
     _springBoardActive = YES;
     _lockStateToken = -1;
     notify_register_check("com.apple.springboard.lockstate", &_lockStateToken);
@@ -793,6 +889,11 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)visibilityTimerFired:(NSTimer *)timer {
     [self updateVisibility];
+    // Background may change (wallpaper/app) while visible; the
+    // sampler itself is throttled/cached.
+    if (!_window.hidden && RHPrefs.shared.adaptiveColor) {
+        [self applyAdaptiveAppearance];
+    }
 }
 
 - (void)setupMediaRemote {
@@ -1081,6 +1182,140 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     } @catch (__unused NSException *e) {}
 }
 
+
+// --- Background luminance sampling (v1.2.2) ---
+// Average luminance of the wallpaper behind the rhythm frame, via
+// SBWallpaperController's image (all private access guarded). Falls
+// back to the interface style; the outline halo covers the rest.
+- (UIImage *)wallpaperImageForState:(RHDisplayState)state {
+    @try {
+        Class cls = objc_getClass("SBWallpaperController");
+        if (!cls) return nil;
+        id mgr = nil;
+        if ([cls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+            mgr = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstanceIfExists));
+        }
+        if (!mgr && [cls respondsToSelector:@selector(sharedInstance)]) {
+            mgr = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstance));
+        }
+        if (!mgr) return nil;
+        // Variant: 0 = lock screen, 1 = home screen (best effort).
+        NSInteger variant = (state == RHDisplayStateLock) ? 0 : 1;
+        for (NSString *name in @[@"wallpaperImageForVariant:",
+                                 @"_wallpaperImageForVariant:"]) {
+            SEL sel = NSSelectorFromString(name);
+            if ([mgr respondsToSelector:sel]) {
+                id img = ((id (*)(id, SEL, NSInteger))objc_msgSend)(mgr, sel, variant);
+                if ([img isKindOfClass:[UIImage class]]) return img;
+            }
+        }
+        for (NSString *name in @[(state == RHDisplayStateLock
+                                      ? @"lockScreenWallpaperImage"
+                                      : @"homeScreenWallpaperImage"),
+                                 @"wallpaperImage"]) {
+            SEL sel = NSSelectorFromString(name);
+            if ([mgr respondsToSelector:sel]) {
+                id img = ((id (*)(id, SEL))objc_msgSend)(mgr, sel);
+                if ([img isKindOfClass:[UIImage class]]) return img;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
+- (double)sampleBackgroundLuminance {
+    RHPrefs *p = RHPrefs.shared;
+    if (!p.adaptiveColor) return -1;
+    RHDisplayState state = [self currentDisplayState];
+    CFTimeInterval now = CACurrentMediaTime();
+    CGRect frame = _view.frame;
+    BOOL frameMoved = fabs(frame.origin.x - _bgSampleFrame.origin.x) > 8 ||
+                      fabs(frame.origin.y - _bgSampleFrame.origin.y) > 8 ||
+                      fabs(frame.size.width - _bgSampleFrame.size.width) > 8 ||
+                      fabs(frame.size.height - _bgSampleFrame.size.height) > 8;
+    if (_bgLuminance >= 0 && !frameMoved &&
+        state == (RHDisplayState)_bgSampleState && now - _bgSampleTime < 3.0) {
+        return _bgLuminance;
+    }
+    _bgSampleTime = now;
+    _bgSampleFrame = frame;
+    _bgSampleState = state;
+    double lum = -1;
+    @try {
+        UIImage *image = [self wallpaperImageForState:state];
+        if (image.CGImage) {
+            // Downsample the whole wallpaper, then average only the
+            // pixels behind the rhythm frame.
+            const int W = 36, H = 80;
+            unsigned char *pixels = calloc(W * H * 4, 1);
+            if (pixels) {
+                CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+                CGContextRef ctx = CGBitmapContextCreate(
+                    pixels, W, H, 8, W * 4, space,
+                    kCGImageAlphaPremultipliedLast);
+                if (ctx) {
+                    CGContextDrawImage(ctx, CGRectMake(0, 0, W, H),
+                                       image.CGImage);
+                    CGRect screen = UIScreen.mainScreen.bounds;
+                    int x0 = (int)RHClamp(frame.origin.x / screen.size.width * W, 0, W - 1);
+                    int x1 = (int)RHClamp((frame.origin.x + frame.size.width) /
+                                          screen.size.width * W, x0 + 1, W);
+                    // Bitmap row 0 is the image bottom in CG coords.
+                    int yTop = (int)RHClamp(frame.origin.y / screen.size.height * H, 0, H - 1);
+                    int yBot = (int)RHClamp((frame.origin.y + frame.size.height) /
+                                            screen.size.height * H, yTop + 1, H);
+                    double sum = 0;
+                    int n = 0;
+                    for (int y = yTop; y < yBot; y++) {
+                        int row = H - 1 - y;
+                        for (int x = x0; x < x1; x++) {
+                            unsigned char *px = pixels + (row * W + x) * 4;
+                            sum += RHLuminanceRGB(px[0] / 255.0, px[1] / 255.0,
+                                                  px[2] / 255.0);
+                            n++;
+                        }
+                    }
+                    if (n > 0) lum = sum / n;
+                    CGContextRelease(ctx);
+                }
+                CGColorSpaceRelease(space);
+                free(pixels);
+            }
+        }
+    } @catch (__unused NSException *e) { lum = -1; }
+    if (lum < 0) {
+        // No wallpaper image: estimate from interface style.
+        UIUserInterfaceStyle style =
+            _window.traitCollection.userInterfaceStyle;
+        lum = (style == UIUserInterfaceStyleDark) ? 0.03 : 0.85;
+    }
+    _bgLuminance = lum;
+    return lum;
+}
+
+- (void)applyAdaptiveAppearance {
+    RHPrefs *p = RHPrefs.shared;
+    double lum = p.adaptiveColor ? [self sampleBackgroundLuminance] : -1;
+    _view.adaptiveColor = p.adaptiveColor;
+    _view.bgLuminance = lum;
+    if (_mshfView) {
+        // Real-audio view: contrasting halo via layer shadow; its own
+        // rendering/colors are left alone.
+        CALayer *layer = _mshfView.layer;
+        if (p.adaptiveColor) {
+            layer.shadowColor = RHOutlineColor(lum).CGColor;
+            layer.shadowOpacity = 1.0;
+            layer.shadowRadius = 3.0;
+            layer.shadowOffset = CGSizeZero;
+            layer.masksToBounds = NO;
+        } else {
+            layer.shadowOpacity = 0;
+            layer.shadowRadius = 0;
+        }
+    }
+    [_view setNeedsDisplay];
+}
+
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
     CGRect screen = UIScreen.mainScreen.bounds;
@@ -1112,6 +1347,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _window.rootViewController.view.userInteractionEnabled = YES;
     _view.userInteractionEnabled = YES;
     _window.dragEnabled = p.enabled;
+    [self applyAdaptiveAppearance];
     [self updateVisibility];
     [self updateRealAudioPlayback];
 }
@@ -1181,6 +1417,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge CFStringRef)kRHReloadNotification, NULL, NULL, YES);
+        _bgSampleTime = 0; // resample background at the new position
         [self applyPrefs];
     }
 }

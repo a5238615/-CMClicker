@@ -186,7 +186,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>跟随封面会取当前歌曲封面的主色；彩虹渐变按位置取色并缓慢流动（选它时双色渐变不生效）；自定义颜色用下面三条 RGB 滑杆调。</string>
+			<string>跟随封面会取当前歌曲封面的主色；彩虹渐变按位置取色并缓慢流动（选它时双色渐变不生效）；自定义颜色用下面三条 RGB 滑杆调。自适应背景开启后，律动颜色会自动与背景拉开对比并加描边，避免与背景同色看不见。</string>
 			<key>label</key>
 			<string>颜色</string>
 		</dict>
@@ -202,7 +202,7 @@
 			<key>detail</key>
 			<string>PSListItemsController</string>
 			<key>footerText</key>
-			<string>跟随封面会取当前歌曲封面的主色；彩虹渐变按位置取色并缓慢流动（选它时双色渐变不生效）；自定义颜色用下面三条 RGB 滑杆调。</string>
+			<string>跟随封面会取当前歌曲封面的主色；彩虹渐变按位置取色并缓慢流动（选它时双色渐变不生效）；自定义颜色用下面三条 RGB 滑杆调。自适应背景开启后，律动颜色会自动与背景拉开对比并加描边，避免与背景同色看不见。</string>
 			<key>key</key>
 			<string>color</string>
 			<key>label</key>
@@ -375,6 +375,20 @@
 			<true/>
 		</dict>
 		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>adaptiveColor</string>
+			<key>label</key>
+			<string>自适应背景</string>
+		</dict>
+		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
@@ -528,7 +542,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.2.1 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
+			<string>Rhythm 1.2.2 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
 			<key>label</key>
 			<string></string>
 		</dict>

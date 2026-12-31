@@ -79,7 +79,7 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"gradient", @"color2R", @"color2G", @"color2B",
         @"opacity", @"sensitivity", @"mirror", @"showWhenPaused",
         @"draggable", @"displayScope",
-        @"realAudio",
+        @"realAudio", @"adaptiveColor",
     ];
 }
 
@@ -192,7 +192,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow sliderRow:@"条数" key:@"bars" min:8 max:64 default:32 integer:YES],
         ]],
         [RHSection section:@"颜色"
-                    footer:@"跟随封面会取当前歌曲封面的主色；彩虹渐变按位置取色并缓慢流动（选它时双色渐变不生效）；自定义颜色用下面三条 RGB 滑杆调。"
+                    footer:@"跟随封面会取当前歌曲封面的主色；彩虹渐变按位置取色并缓慢流动（选它时双色渐变不生效）；自定义颜色用下面三条 RGB 滑杆调。自适应背景开启后，律动颜色会自动与背景拉开对比并加描边，避免与背景同色看不见。"
                       rows:@[
             [RHRow choiceRow:@"颜色" key:@"color"
                       titles:@[@"跟随封面", @"彩虹渐变", @"自定义 RGB", @"白色", @"黑色", @"红色",
@@ -208,6 +208,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow sliderRow:@"第二色 红 R" key:@"color2R" min:0 max:255 default:255 integer:YES],
             [RHRow sliderRow:@"第二色 绿 G" key:@"color2G" min:0 max:255 default:45 integer:YES],
             [RHRow sliderRow:@"第二色 蓝 B" key:@"color2B" min:0 max:255 default:149 integer:YES],
+            [RHRow switchRow:@"自适应背景" key:@"adaptiveColor" default:YES],
         ]],
         [RHSection section:@"效果"
                     footer:@"真实音频需要 Mitsuha 6 的音频服务（Chariz 源 repo.chariz.com 安装 Mitsuha 6，会自动装 AudioSnapshotServer2 与 libmitsuha6；RootHide 可能需转换）。Mitsuha 自己的显示开关可以全关，不影响 Rhythm。下方状态行显示实际接通情况；未接通时自动用模拟频谱。"
@@ -223,7 +224,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.2.1 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.2.2 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
