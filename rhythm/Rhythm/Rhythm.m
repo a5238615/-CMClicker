@@ -1,11 +1,14 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.2.8: full opacity again (simulation no longer dimmed under the
+// real view; final alpha comes only from the user's opacity setting),
+// center diffusion reworked so every column moves (delayed energy
+// envelope carries the ripple), diffusion background track removed.
 // v1.2.7: new style 7 center diffusion (ripples from center outward).
 // v1.2.6: back to the v1.2.2 baseline (real-audio wiring, simulation
 // underlay, status line, adaptive color) with small safe tuning only:
-// bars style + modest gain on the Mitsuha config, simulation dimmed
-// (not suppressed) under the real view.
+// bars style + modest gain on the Mitsuha config.
 // v1.2.2: adaptive color vs background (see RHAdaptColor) so the
 // rhythm never blends into a same-colored wallpaper/background.
 // v1.2.1: real audio via libmitsuhaforever (libmitsuha6 pkg) when
@@ -374,7 +377,6 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic) BOOL mirror;
 @property (nonatomic) BOOL adaptiveColor;   // contrast vs background (v1.2.2)
 @property (nonatomic) double bgLuminance;   // 0-1, -1 = unknown
-@property (nonatomic) double simAlpha;      // simulation layer alpha (dimmed under real view)
 @end
 
 @implementation RHView {
@@ -394,7 +396,6 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         _secondaryColor = UIColor.systemPinkColor;
         _levels = @[];
         _bgLuminance = -1;
-        _simAlpha = 1.0;
         _history = [NSMutableArray array];
     }
     return self;
@@ -404,7 +405,7 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     if (!_levels.count) return;
     CFTimeInterval now = CACurrentMediaTime();
     // Throttle snapshots to ~60 Hz and keep just over the maximum
-    // diffusion delay (0.5 s) of history.
+    // diffusion delay (0.28 s) of history.
     NSDictionary *last = _history.lastObject;
     if (last && now - [last[@"t"] doubleValue] < 0.012) {
         _history[_history.count - 1] = @{@"t": @(now), @"levels": _levels};
@@ -416,18 +417,24 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         [_history removeObjectAtIndex:0];
     }
 }
-// Center-diffusion level for column i: replay the spectrum from
-// (distance * 0.45 s) ago. Center columns lead, edge columns lag,
-// amplitude decays with distance. Mirror on = strict symmetry;
-// mirror off = slight left/right delay asymmetry, still diffusing
-// from the center.
+// Center-diffusion level for column i (v1.2.8 rework). The v1.2.7
+// version weighted the local spectrum bin too heavily: edge columns
+// mapped to near-silent treble bins and the plain weighted-average
+// energy was too weak, so only the center column visibly reacted.
+// Now the ripple is carried by a delayed overall energy envelope
+// (peak + bass-weighted average of the delayed snapshot, gained up),
+// with the mirrored local bin as a smaller component. Delay grows
+// with distance from the center (0.28 s at the edges), so a drum
+// hit jumps at the center first and travels outward; attenuation is
+// mild (edges keep ~78%) so every column moves. Mirror on = strict
+// symmetry; mirror off = slight left/right delay asymmetry.
 - (double)diffusionLevelAt:(NSInteger)i count:(NSInteger)count {
     if (!count || !self.levels.count) return 0;
     double frac = count > 1 ? (double)i / (double)(count - 1) : 0.5;
     double dist = fabs(frac - 0.5) * 2.0; // 0 center, 1 edge
     double side = frac < 0.5 ? (self.mirror ? 1.0 : 0.88)
                              : (self.mirror ? 1.0 : 1.12);
-    double delay = dist * 0.45 * side;
+    double delay = dist * 0.28 * side;
     CFTimeInterval target = CACurrentMediaTime() - delay;
     NSArray<NSNumber *> *snap = self.levels;
     for (NSDictionary *entry in _history) {
@@ -435,21 +442,27 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         else break;
     }
     if (!snap.count) snap = self.levels;
-    // Spectrum index by distance: center = bass, edges = treble.
-    NSInteger idx = (NSInteger)llround(dist * (double)(snap.count - 1));
-    idx = MIN(MAX(idx, 0), (NSInteger)snap.count - 1);
-    double local = snap[idx].doubleValue;
-    // Delayed overall energy (bass-weighted) carries the ripple.
-    double energy = 0, weight = 0;
-    for (NSInteger j = 0; j < (NSInteger)snap.count; j++) {
-        double wgt = 1.0 - 0.6 * (snap.count > 1
-            ? (double)j / (double)(snap.count - 1) : 0);
-        energy += snap[j].doubleValue * wgt;
+    NSInteger n = (NSInteger)snap.count;
+    // Delayed energy envelope: peak (mildly bass-weighted) plus the
+    // bass-weighted average, gained so the ripple reaches the edges.
+    double peak = 0, energy = 0, weight = 0;
+    for (NSInteger j = 0; j < n; j++) {
+        double jf = n > 1 ? (double)j / (double)(n - 1) : 0;
+        double v = snap[j].doubleValue;
+        peak = MAX(peak, v * (1.0 - 0.35 * jf));
+        double wgt = 1.0 - 0.6 * jf;
+        energy += v * wgt;
         weight += wgt;
     }
     energy = weight > 0 ? energy / weight : 0;
-    double atten = 1.0 - 0.32 * dist;
-    double v = (0.62 * local + 0.58 * energy) * atten;
+    energy = RHClamp(0.78 * peak + 0.55 * energy, 0.0, 1.0);
+    // Mirrored local bin, compressed toward the mids so edge columns
+    // are not mapped onto silent extreme-treble bins.
+    NSInteger idx = (NSInteger)llround(dist * 0.65 * (double)(n - 1));
+    idx = MIN(MAX(idx, 0), n - 1);
+    double local = snap[idx].doubleValue;
+    double atten = 1.0 - 0.22 * dist;
+    double v = (0.72 * energy + 0.32 * local) * atten;
     if (!isfinite(v)) v = 0;
     return RHClamp(v, 0.0, 1.0);
 }
@@ -512,9 +525,11 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     NSInteger count = (NSInteger)self.levels.count;
     if (count == 0) return;
     CGContextRef ctx = UIGraphicsGetCurrentContext();
-    // Dim only the simulation drawing; the real-audio subview is a
-    // separate layer and stays fully opaque.
-    CGContextSetAlpha(ctx, (CGFloat)RHClamp(self.simAlpha, 0, 1));
+    // v1.2.8: simulation always draws fully opaque. The only alpha
+    // in the whole overlay is the container view's, driven by the
+    // user's opacity setting (100% = completely opaque). Dimming
+    // the simulation under the real view (v1.2.6/1.2.7) made every
+    // style look washed out even at 100% opacity.
     CGFloat w = rect.size.width, h = rect.size.height;
     if (self.adaptiveColor) {
         // Contrasting halo so shapes stay visible even where the
@@ -539,7 +554,6 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         }
         [path addLineToPoint:CGPointMake(w, h)];
         [path closePath];
-        CGContextSetAlpha(ctx, 0.85);
         [self fillGradientInPath:path rect:rect];
         return;
     }
@@ -596,11 +610,8 @@ static UIColor *RHOutlineColor(double bgLuminance) {
             : (count > 1 ? (double)i / (double)(count - 1) : 0);
         UIColor *col = [self colorAtFrac:colorFrac];
         [col setFill];
-        if (diffusion) { // center diffusion: centered capsules, faint track
+        if (diffusion) { // center diffusion: centered capsules, no background track (v1.2.8)
             CGFloat bw = MAX(3.0, slot * 0.58);
-            CGRect track = CGRectMake(cx - bw / 2, 1, bw, h - 2);
-            [[col colorWithAlphaComponent:0.14] setFill];
-            [[UIBezierPath bezierPathWithRoundedRect:track cornerRadius:bw / 2] fill];
             CGFloat fh = MAX(bw, (CGFloat)level * (h - 2));
             CGRect fill = CGRectMake(cx - bw / 2, (h - fh) / 2, bw, fh);
             [col setFill];
@@ -1288,6 +1299,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             _mshfConfig = config;
             _mshfView = view;
             _mshfView.userInteractionEnabled = NO;
+            _mshfView.alpha = 1.0; // opacity setting lives on the container only
             _mshfView.hidden = YES;
             _mshfView.frame = _view.bounds;
             _mshfView.autoresizingMask =
@@ -1315,11 +1327,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     BOOL want = [self realAudioActive] && !_window.hidden &&
                 (_provider.playing || RHPrefs.shared.showWhenPaused);
     _mshfView.hidden = ![self realAudioActive];
-    double simAlpha = [self realAudioActive] ? 0.35 : 1.0;
-    if (fabs(_view.simAlpha - simAlpha) > 0.01) {
-        _view.simAlpha = simAlpha;
-        [_view setNeedsDisplay];
-    }
+    _mshfView.alpha = 1.0;
     if (want == _mshfStarted) return;
     _mshfStarted = want;
     @try {
@@ -1485,6 +1493,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         [self writeRealStatus:@"已接通：真实音频视图已激活"];
     }
     if (_mshfView) {
+        _mshfView.alpha = 1.0;
         _mshfView.frame = _view.bounds;
         _mshfView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _mshfView.hidden = ![self realAudioActive];
