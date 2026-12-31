@@ -92,6 +92,7 @@ typedef NS_ENUM(NSInteger, RHRowType) {
     RHRowTypeSlider,
     RHRowTypeChoice,
     RHRowTypeButton,
+    RHRowTypeStatus,
 };
 
 @interface RHRow : NSObject
@@ -113,9 +114,15 @@ typedef NS_ENUM(NSInteger, RHRowType) {
                    titles:(NSArray<NSString *> *)titles
                    values:(NSArray *)values default:(id)d;
 + (instancetype)buttonRow:(NSString *)title action:(NSString *)action;
++ (instancetype)statusRow:(NSString *)title key:(NSString *)key;
 @end
 
 @implementation RHRow
++ (instancetype)statusRow:(NSString *)title key:(NSString *)key {
+    RHRow *r = [RHRow new];
+    r.type = RHRowTypeStatus; r.title = title; r.key = key;
+    return r;
+}
 + (instancetype)switchRow:(NSString *)title key:(NSString *)key default:(BOOL)d {
     RHRow *r = [RHRow new];
     r.type = RHRowTypeSwitch; r.title = title; r.key = key; r.boolDefault = d;
@@ -203,9 +210,10 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow sliderRow:@"第二色 蓝 B" key:@"color2B" min:0 max:255 default:149 integer:YES],
         ]],
         [RHSection section:@"效果"
-                    footer:@"真实音频需要 Mitsuha 6 的音频服务（Chariz 源 repo.chariz.com 安装 Mitsuha 6，会自动装 AudioSnapshotServer2 与 libmitsuha6；RootHide 可能需转换）。检测到服务时律动跟真实音乐走，未检测到自动用模拟频谱。"
+                    footer:@"真实音频需要 Mitsuha 6 的音频服务（Chariz 源 repo.chariz.com 安装 Mitsuha 6，会自动装 AudioSnapshotServer2 与 libmitsuha6；RootHide 可能需转换）。Mitsuha 自己的显示开关可以全关，不影响 Rhythm。下方状态行显示实际接通情况；未接通时自动用模拟频谱。"
                       rows:@[
             [RHRow switchRow:@"真实音频（需 Mitsuha 6 服务）" key:@"realAudio" default:YES],
+            [RHRow statusRow:@"真实音频状态" key:@"realAudioStatus"],
             [RHRow sliderRow:@"不透明度 %" key:@"opacity" min:10 max:100 default:90 integer:NO],
             [RHRow sliderRow:@"灵敏度 %" key:@"sensitivity" min:10 max:200 default:100 integer:NO],
             [RHRow switchRow:@"左右镜像" key:@"mirror" default:YES],
@@ -215,7 +223,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.2.0 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.2.1 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
@@ -464,7 +472,9 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     RHRow *row = [self rowAtIndexPath:indexPath];
-    return (row && row.type == RHRowTypeSlider) ? 68.0 : 44.0;
+    if (row && row.type == RHRowTypeSlider) return 68.0;
+    if (row && row.type == RHRowTypeStatus) return 60.0;
+    return 44.0;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -510,6 +520,24 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
             cell.detailTextLabel.text = RHChoiceTitle(row);
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            return cell;
+        }
+        case RHRowTypeStatus: {
+            UITableViewCell *cell =
+                [tableView dequeueReusableCellWithIdentifier:@"status"];
+            if (!cell) {
+                cell = [[UITableViewCell alloc]
+                    initWithStyle:UITableViewCellStyleValue1
+                  reuseIdentifier:@"status"];
+            }
+            cell.textLabel.text = row.title;
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
+            cell.detailTextLabel.text =
+                RHStringPref(row.key, @"未知（注销后放音乐再看）");
+            cell.detailTextLabel.numberOfLines = 0;
+            cell.detailTextLabel.font = [UIFont systemFontOfSize:12];
+            cell.accessoryType = UITableViewCellAccessoryNone;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
         case RHRowTypeButton: {
@@ -715,6 +743,11 @@ static NSMutableArray *RHStoredSpecifiers(id host) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     RHSetupSettingsUI(self);
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    RHSettingsLogic *logic = RHLogicForHost(self, NO);
+    [logic.tableView reloadData]; // refresh real-audio status row
 }
 
 // Forwarding overrides: if the framework resets the table's data source

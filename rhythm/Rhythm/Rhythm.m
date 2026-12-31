@@ -1,7 +1,8 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
-// v1.2.0: real audio via libmitsuha6 when installed (see probeRealAudio);
+// v1.2.1: real audio via libmitsuhaforever (libmitsuha6 pkg) when
+// installed (see probeRealAudio); status written to realAudioStatus pref;
 // otherwise the v1.1.0 realistic simulated spectrum — separate
 // bass/mid/high envelopes, beat transients with random accents and
 // occasional fills, slow phrase dynamics, neighbour correlation,
@@ -18,6 +19,7 @@
 #import <notify.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <mach-o/dyld.h>
 #import <stdlib.h>
 
 static NSString *const kRHPrefsDomain = @"com.suifeng.rhythm";
@@ -548,6 +550,8 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     id _mshfConfig;        // MSHFConfig (libmitsuha6), if installed
     UIView *_mshfView;     // its real-audio view, embedded when active
     BOOL _mshfProbed;
+    BOOL _mshfStarted;
+    NSString *_realStatus;
     CADisplayLink *_link;
     RHLevelProvider *_provider;
     UIColor *_artworkColor;
@@ -912,48 +916,169 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     return presets[p.color] ?: UIColor.whiteColor;
 }
 
-// --- Real audio via libmitsuha6 (Mitsuha 6, MIT) when installed ---
+// --- Real audio via libmitsuha6 package (Mitsuha 6) when installed ---
 // AudioSnapshotServer2/libmitsuha6 have no public source, so they are
-// not bundled; Rhythm dlopen-probes the library and embeds its
-// MSHFConfig view (initWithAppName: is the entry MitsuhaSix itself
-// uses). Any failure falls back to the simulated spectrum.
+// not bundled; Rhythm probes the library at runtime and embeds its
+// MSHFConfig view. v1.2.1 fixes the v1.2.0 probe, which never
+// connected on device:
+//  * The library file is libmitsuhaforever.dylib (the libmitsuha6
+//    package name is not the file name); v1.2.0 dlopen'd a wrong name.
+//  * The view must be created via initializeViewWithFrame: when
+//    config.view is nil (that is how MitsuhaSix's own UI layer does
+//    it); v1.2.0 only read config.view and gave up.
+//  * config.enabled follows the user's Mitsuha per-surface switches,
+//    which we told the user to turn off; Rhythm now uses its own
+//    appName first and force-enables its own config instance.
+//  * The view needs explicit start/stop with playback/visibility.
+// Every step is guarded; any failure falls back to simulation and
+// the reason is written to the realAudioStatus pref for Settings.
+- (void)writeRealStatus:(NSString *)status {
+    if (!status.length || [status isEqualToString:_realStatus]) return;
+    _realStatus = [status copy];
+    CFPreferencesSetAppValue(CFSTR("realAudioStatus"),
+                             (__bridge CFStringRef)status,
+                             (__bridge CFStringRef)kRHPrefsDomain);
+    CFPreferencesSetAppValue(CFSTR("realAudioStatusTime"),
+                             (__bridge CFNumberRef)@([NSDate date].timeIntervalSince1970),
+                             (__bridge CFStringRef)kRHPrefsDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
+}
+
+- (BOOL)loadMitsuhaLibrary {
+    if (objc_getClass("MSHFConfig")) return YES; // already in SpringBoard
+    // A Mitsuha dylib may already be mapped under a jbroot path.
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        NSString *path = @(name);
+        if ([path.lowercaseString containsString:@"mitsuha"] &&
+            dlopen(name, RTLD_LAZY) && objc_getClass("MSHFConfig")) return YES;
+    }
+    NSMutableArray<NSString *> *dirs = [NSMutableArray arrayWithObjects:
+        @"", @"/usr/lib/", @"/var/jb/usr/lib/",
+        @"/Library/MobileSubstrate/DynamicLibraries/",
+        @"/var/jb/Library/MobileSubstrate/DynamicLibraries/", nil];
+    // RootHide jbroot: /var/containers/Bundle/Application/.jbroot-*/
+    NSString *base = @"/var/containers/Bundle/Application";
+    for (NSString *entry in [NSFileManager.defaultManager
+             contentsOfDirectoryAtPath:base error:nil] ?: @[]) {
+        if ([entry hasPrefix:@".jbroot"]) {
+            NSString *jb = [base stringByAppendingPathComponent:entry];
+            [dirs addObject:[jb stringByAppendingString:@"/usr/lib/"]];
+            [dirs addObject:[jb stringByAppendingString:
+                @"/Library/MobileSubstrate/DynamicLibraries/"]];
+        }
+    }
+    for (NSString *dir in dirs) {
+        for (NSString *file in @[@"libmitsuhaforever.dylib",
+                                  @"libmitsuha6.dylib"]) {
+            NSString *path = [dir stringByAppendingString:file];
+            if (dlopen(path.UTF8String, RTLD_LAZY) &&
+                objc_getClass("MSHFConfig")) return YES;
+        }
+    }
+    return objc_getClass("MSHFConfig") != nil;
+}
+
+- (void)forceEnableConfig:(id)config {
+    // Only Rhythm's own config instance; user Mitsuha switches and
+    // prefs files are untouched. All keys guarded.
+    for (NSString *key in @[@"enabled", @"keepServerActive",
+                             @"alwaysActive", @"serverAlwaysActive"]) {
+        @try {
+            if ([config respondsToSelector:
+                    NSSelectorFromString([NSString stringWithFormat:
+                        @"set%@%@:", [key substringToIndex:1].uppercaseString,
+                        [key substringFromIndex:1]])]) {
+                [config setValue:@YES forKey:key];
+            }
+        } @catch (__unused NSException *e) {}
+    }
+}
+
+- (UIView *)viewFromConfig:(id)config {
+    @try {
+        SEL viewSel = NSSelectorFromString(@"view");
+        if ([config respondsToSelector:viewSel]) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(config, viewSel);
+            if ([v isKindOfClass:[UIView class]]) return v;
+        }
+        SEL initSel = NSSelectorFromString(@"initializeViewWithFrame:");
+        if ([config respondsToSelector:initSel]) {
+            id v = ((id (*)(id, SEL, CGRect))objc_msgSend)(
+                config, initSel, _view.bounds);
+            if ([v isKindOfClass:[UIView class]]) return v;
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
 - (void)probeRealAudio {
     if (_mshfProbed) return;
     _mshfProbed = YES;
     @try {
-        if (!objc_getClass("MSHFConfig")) {
-            NSArray<NSString *> *paths = @[
-                @"/usr/lib/libmitsuha6.dylib",
-                @"/var/jb/usr/lib/libmitsuha6.dylib",
-                @"/Library/MobileSubstrate/DynamicLibraries/libmitsuha6.dylib",
-            ];
-            for (NSString *path in paths) {
-                if (dlopen(path.UTF8String, RTLD_LAZY)) break;
-            }
+        if (![self loadMitsuhaLibrary]) {
+            [self writeRealStatus:@"未检测到服务（模拟中）：未找到 libmitsuhaforever 库，请确认 Mitsuha 6 已安装并注销"];
+            return;
         }
         Class cls = objc_getClass("MSHFConfig");
-        if (!cls) return;
+        if (!cls) {
+            [self writeRealStatus:@"检测到库但未找到 MSHFConfig 类（模拟中）"];
+            return;
+        }
         SEL initSel = NSSelectorFromString(@"initWithAppName:");
-        if (![cls instancesRespondToSelector:initSel]) return;
-        id config = ((id (*)(id, SEL, id))objc_msgSend)([cls alloc], initSel, @"Springboard");
-        if (!config) return;
-        SEL viewSel = NSSelectorFromString(@"view");
-        if (![config respondsToSelector:viewSel]) return;
-        UIView *view = ((id (*)(id, SEL))objc_msgSend)(config, viewSel);
-        if (![view isKindOfClass:[UIView class]]) return;
-        _mshfConfig = config;
-        _mshfView = view;
-        _mshfView.userInteractionEnabled = NO;
-        _mshfView.hidden = YES;
-        [_view addSubview:_mshfView];
+        if (![cls instancesRespondToSelector:initSel]) {
+            [self writeRealStatus:@"检测到服务但接口不兼容（模拟中）：无 initWithAppName:"];
+            return;
+        }
+        // Own appName first so the user's disabled Mitsuha surfaces
+        // cannot switch Rhythm's config off; known names as fallback.
+        for (NSString *appName in @[@"Rhythm", @"Springboard", @"HomeScreen"]) {
+            id config = ((id (*)(id, SEL, id))objc_msgSend)(
+                [cls alloc], initSel, appName);
+            if (!config) continue;
+            [self forceEnableConfig:config];
+            UIView *view = [self viewFromConfig:config];
+            if (!view) continue;
+            _mshfConfig = config;
+            _mshfView = view;
+            _mshfView.userInteractionEnabled = NO;
+            _mshfView.hidden = YES;
+            _mshfView.frame = _view.bounds;
+            _mshfView.autoresizingMask =
+                UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [_view addSubview:_mshfView];
+            [self writeRealStatus:[NSString stringWithFormat:
+                @"已接通：真实音频视图已激活（%@）", appName]];
+            return;
+        }
+        [self writeRealStatus:@"检测到服务但视图创建失败（模拟中）"];
     } @catch (__unused NSException *e) {
         _mshfConfig = nil;
         [_mshfView removeFromSuperview];
         _mshfView = nil;
+        [self writeRealStatus:@"检测到服务但激活异常（模拟中）"];
     }
 }
 - (BOOL)realAudioActive {
     return RHPrefs.shared.realAudio && _mshfView != nil;
+}
+// The Mitsuha view only animates between start/stop; drive it from
+// playback + overlay visibility, exactly once per transition.
+- (void)updateRealAudioPlayback {
+    if (!_mshfView) return;
+    BOOL want = [self realAudioActive] && !_window.hidden &&
+                (_provider.playing || RHPrefs.shared.showWhenPaused);
+    _mshfView.hidden = ![self realAudioActive];
+    if (want == _mshfStarted) return;
+    _mshfStarted = want;
+    @try {
+        SEL sel = NSSelectorFromString(want ? @"start" : @"stop");
+        if ([_mshfView respondsToSelector:sel]) {
+            ((void (*)(id, SEL))objc_msgSend)(_mshfView, sel);
+        }
+    } @catch (__unused NSException *e) {}
 }
 
 - (void)applyPrefs {
@@ -970,6 +1095,12 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.gradient = p.gradient && !_view.rainbow;
     _view.alpha = (CGFloat)p.opacity / 100.0;
     [self probeRealAudio];
+    if (!p.realAudio) {
+        [self writeRealStatus:@"真实音频开关已关（模拟中）"];
+    } else if (_mshfView && _realStatus &&
+               [_realStatus hasPrefix:@"真实音频开关已关"]) {
+        [self writeRealStatus:@"已接通：真实音频视图已激活"];
+    }
     if (_mshfView) {
         _mshfView.frame = _view.bounds;
         _mshfView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -982,6 +1113,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.userInteractionEnabled = YES;
     _window.dragEnabled = p.enabled;
     [self updateVisibility];
+    [self updateRealAudioPlayback];
 }
 
 - (void)updateVisibility {
@@ -997,6 +1129,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                       (_provider.playing || p.showWhenPaused);
     _window.hidden = !shouldShow;
     _link.paused = !shouldShow;
+    [self updateRealAudioPlayback];
 }
 
 - (void)appWillResignActive { _springBoardActive = NO; [self updateVisibility]; }
@@ -1008,14 +1141,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)tick:(CADisplayLink *)link {
     RHPrefs *p = RHPrefs.shared;
-    if ([self realAudioActive]) {
-        static CFTimeInterval lastRealCheck;
-        if (link.timestamp - lastRealCheck > 0.5) {
-            lastRealCheck = link.timestamp;
-            [self updateVisibility];
-        }
-        return;
-    }
+    // Simulation keeps animating underneath the real-audio view, so
+    // a blank real view can never freeze the overlay.
     _view.levels = [_provider levelsForCount:p.bars time:link.timestamp
                                  sensitivity:p.sensitivity];
     if (!_provider.playing && p.showWhenPaused) {
@@ -1035,6 +1162,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     if (link.timestamp - lastCheck > 0.5) {
         lastCheck = link.timestamp;
         [self updateVisibility];
+        [self updateRealAudioPlayback];
     }
 }
 
