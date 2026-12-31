@@ -1,4 +1,4 @@
-# Rhythm 律动 1.0.4
+# Rhythm 律动 1.0.5
 
 独立音乐律动越狱插件（不依赖 Solo），RootHide 原生包 `iphoneos-arm64e`，
 适用于 iPhone 15 Pro Max / iOS 17.3.1 / Relaxin。
@@ -23,3 +23,11 @@ ldid 签名优先、codesign 兜底，python3 打 deb），产物发布到 Relea
 控制器改回 PSListController 子类应答框架消息，specifiers 返回
 空数组、不加载 Root.plist（保留在包内作兜底参考），代码绘制的
 设置界面跑在控制器自带 table 上。
+
+1.0.5 修复显示范围不生效：旧逻辑靠 SpringBoard 的
+ResignActive/BecomeActive 通知判断是否在主屏幕，但打开 App/锁屏时
+该通知基本不发，三档行为相同。新逻辑 hook
+`frontDisplayDidChange:` 跟踪前台 App、hook cover sheet
+出现/消失跟踪锁屏会话，结合 `SBLockScreenManager isUILocked` 与
+lockstate 通知判断锁定，并轮询 `_accessibilityFrontMostApplication`
+兜底对账；三档严格为仅主屏幕 / 主屏幕+锁屏 / 始终显示。

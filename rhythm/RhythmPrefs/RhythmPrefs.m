@@ -211,7 +211,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.0.4 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）"
+                    footer:@"Rhythm 1.0.5 · com.suifeng.rhythm · 模拟频谱动画（非真实音频数据）"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],

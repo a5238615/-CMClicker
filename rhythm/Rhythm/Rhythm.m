@@ -12,6 +12,8 @@
 #import <dlfcn.h>
 #import <math.h>
 #import <notify.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 #import <stdlib.h>
 
 static NSString *const kRHPrefsDomain = @"com.suifeng.rhythm";
@@ -368,12 +370,74 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 // Overlay controller
 // ---------------------------------------------------------------------------
 
+typedef NS_ENUM(NSInteger, RHDisplayState) {
+    RHDisplayStateHome, // home screen, no foreground app, no lock screen
+    RHDisplayStateLock, // lock screen / cover sheet lock session
+    RHDisplayStateApp,  // another app in the foreground
+};
+
 @interface RHController : NSObject
 + (instancetype)shared;
 - (void)start;
 - (void)applyPrefs;
 - (void)updateVisibility;
+- (void)noteFrontDisplay:(id)display;
+- (void)noteCoverSheetVisible:(BOOL)visible controller:(id)controller;
+- (void)noteLockStateChanged;
 @end
+
+// ---------------------------------------------------------------------------
+// Display-state tracking (v1.0.5): the old visibility logic keyed off
+// UIApplicationWillResignActive/DidBecomeActive, but inside SpringBoard
+// those barely fire when apps open or the device locks, so
+// _springBoardActive stayed YES and every display-scope setting behaved
+// the same. Instead: hook SpringBoard's frontDisplayDidChange: for the
+// foreground app, hook the cover sheet's appear/disappear for the lock
+// screen session, read SBLockScreenManager isUILocked + the lockstate
+// notify token for the locked state, and reconcile by polling
+// _accessibilityFrontMostApplication. Every private class/selector is
+// resolved at runtime with respondsToSelector + @try/@catch guards.
+// ---------------------------------------------------------------------------
+
+static IMP gRHOrigFrontDisplayDidChange;
+static IMP gRHOrigCoverWillAppear;
+static IMP gRHOrigCoverWillDisappear;
+
+static void RHFrontDisplayDidChange(id self, SEL _cmd, id display) {
+    if (gRHOrigFrontDisplayDidChange) {
+        ((void (*)(id, SEL, id))gRHOrigFrontDisplayDidChange)(self, _cmd, display);
+    }
+    @try { [[RHController shared] noteFrontDisplay:display]; } @catch (__unused NSException *e) {}
+}
+static void RHCoverWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (gRHOrigCoverWillAppear) {
+        ((void (*)(id, SEL, BOOL))gRHOrigCoverWillAppear)(self, _cmd, animated);
+    }
+    @try { [[RHController shared] noteCoverSheetVisible:YES controller:self]; }
+    @catch (__unused NSException *e) {}
+}
+static void RHCoverWillDisappear(id self, SEL _cmd, BOOL animated) {
+    if (gRHOrigCoverWillDisappear) {
+        ((void (*)(id, SEL, BOOL))gRHOrigCoverWillDisappear)(self, _cmd, animated);
+    }
+    @try { [[RHController shared] noteCoverSheetVisible:NO controller:self]; }
+    @catch (__unused NSException *e) {}
+}
+
+// Swizzle that is safe when the method is inherited: class_addMethod
+// installs our IMP on the subclass only (never touches the superclass
+// implementation other classes rely on); the stored original IMP is
+// then the inherited one. If the class implements it directly,
+// class_addMethod fails and we replace that implementation in place.
+static BOOL RHSwizzle(Class cls, SEL sel, IMP newIMP, IMP *origOut) {
+    if (!cls || !sel || !newIMP || !origOut) return NO;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    *origOut = method_getImplementation(m);
+    if (class_addMethod(cls, sel, newIMP, method_getTypeEncoding(m))) return YES;
+    method_setImplementation(m, newIMP);
+    return YES;
+}
 
 // MediaRemote (private, dlopen'd)
 typedef void (*RHMRRegisterFn)(dispatch_queue_t);
@@ -397,8 +461,15 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     UIColor *_artworkColor;
     NSString *_artworkTitle;
     NSTimer *_pollTimer;
-    BOOL _springBoardActive;
+    NSTimer *_visibilityTimer;
+    BOOL _springBoardActive; // fallback only; see currentDisplayState
     int _lockStateToken;
+    NSString *_frontBundleID; // nil = no foreground app (home screen)
+    BOOL _frontKnown;
+    CFTimeInterval _lastFrontPoll;
+    BOOL _coverVisible;
+    BOOL _coverIsLockSession;
+    __weak UIViewController *_coverVC;
 }
 + (instancetype)shared {
     static RHController *c;
@@ -439,6 +510,22 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     _pollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self
                                                 selector:@selector(pollNowPlaying)
                                                 userInfo:nil repeats:YES];
+    // Always-on re-evaluation so a missed hook event can never leave
+    // the overlay stuck shown/hidden (the display link pauses while
+    // hidden, so it cannot serve as the only check).
+    _visibilityTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self
+                                                      selector:@selector(visibilityTimerFired:)
+                                                      userInfo:nil repeats:YES];
+    [self installStateHooks];
+    // Seed state: hooks may install after the cover sheet already
+    // appeared (e.g. respring straight to the lock screen).
+    if ([self uiLocked]) {
+        _coverVisible = YES;
+        _coverIsLockSession = YES;
+    }
+    BOOL known = NO;
+    NSString *front = [self polledFrontBundleID:&known];
+    if (known) { _frontBundleID = front; _frontKnown = YES; }
     [self pollNowPlaying];
     [self applyPrefs];
 }
@@ -455,7 +542,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                                 CFStringRef name, const void *object,
                                 CFDictionaryRef userInfo) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[RHController shared] updateVisibility];
+        [[RHController shared] noteLockStateChanged];
     });
 }
 
@@ -464,6 +551,152 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     uint64_t state = 0;
     if (notify_get_state(_lockStateToken, &state) != NOTIFY_STATUS_OK) return NO;
     return state != 0;
+}
+
+- (BOOL)uiLocked {
+    if ([self isLocked]) return YES;
+    @try {
+        Class cls = objc_getClass("SBLockScreenManager");
+        if (!cls) return NO;
+        id mgr = nil;
+        if ([cls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+            mgr = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstanceIfExists));
+        }
+        if (!mgr && [cls respondsToSelector:@selector(sharedInstance)]) {
+            mgr = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstance));
+        }
+        if (mgr && [mgr respondsToSelector:@selector(isUILocked)]) {
+            return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, @selector(isUILocked));
+        }
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
+
+// Foreground app bundle ID via SpringBoard's accessibility accessor.
+// *known is NO only when the accessor is unavailable/throws; a nil
+// return with *known YES means no foreground app (home screen).
+- (NSString *)polledFrontBundleID:(BOOL *)known {
+    *known = NO;
+    @try {
+        UIApplication *app = UIApplication.sharedApplication;
+        SEL sel = @selector(_accessibilityFrontMostApplication);
+        if (![app respondsToSelector:sel]) return nil;
+        id front = ((id (*)(id, SEL))objc_msgSend)(app, sel);
+        *known = YES;
+        if (!front) return nil;
+        if ([front respondsToSelector:@selector(bundleIdentifier)]) {
+            id bid = ((id (*)(id, SEL))objc_msgSend)(front, @selector(bundleIdentifier));
+            if ([bid isKindOfClass:[NSString class]] && [bid length]) return bid;
+        }
+        return @"<unknown-app>";
+    } @catch (__unused NSException *e) {
+        *known = NO;
+        return nil;
+    }
+}
+
+- (RHDisplayState)currentDisplayState {
+    BOOL locked = [self uiLocked];
+    // Reconcile a possibly stale cover-sheet flag against the actual
+    // view hierarchy (only when we hold the controller; a seeded flag
+    // without a controller clears via the disappear hook instead).
+    if (_coverVC && _coverVisible) {
+        UIView *v = _coverVC.view;
+        if (!v.window || v.hidden) {
+            _coverVisible = NO;
+            _coverIsLockSession = NO;
+        }
+    }
+    if (locked) {
+        if (_coverVisible) _coverIsLockSession = YES;
+        return RHDisplayStateLock;
+    }
+    // Face ID authenticated but still sitting on the lock screen:
+    // the cover sheet lock session has not been dismissed yet.
+    if (_coverVisible && _coverIsLockSession) return RHDisplayStateLock;
+    // Foreground app: hook-tracked value, reconciled by a throttled
+    // poll so a missed frontDisplayDidChange: self-heals.
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - _lastFrontPoll > 0.4) {
+        _lastFrontPoll = now;
+        BOOL known = NO;
+        NSString *polled = [self polledFrontBundleID:&known];
+        if (known) { _frontBundleID = polled; _frontKnown = YES; }
+    }
+    if (_frontKnown) {
+        if (_frontBundleID.length &&
+            ![_frontBundleID isEqualToString:@"com.apple.springboard"]) {
+            return RHDisplayStateApp;
+        }
+        return RHDisplayStateHome;
+    }
+    // Private APIs unavailable: fall back to the pre-1.0.5 signal.
+    return _springBoardActive ? RHDisplayStateHome : RHDisplayStateApp;
+}
+
+- (void)installStateHooks {
+    @try {
+        Class sb = objc_getClass("SpringBoard");
+        RHSwizzle(sb, @selector(frontDisplayDidChange:),
+                  (IMP)RHFrontDisplayDidChange, &gRHOrigFrontDisplayDidChange);
+    } @catch (__unused NSException *e) {}
+    @try {
+        Class cover = objc_getClass("CSCoverSheetViewController");
+        if (!cover) cover = objc_getClass("SBCoverSheetSlidingViewController");
+        if (cover) {
+            RHSwizzle(cover, @selector(viewWillAppear:),
+                      (IMP)RHCoverWillAppear, &gRHOrigCoverWillAppear);
+            RHSwizzle(cover, @selector(viewWillDisappear:),
+                      (IMP)RHCoverWillDisappear, &gRHOrigCoverWillDisappear);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+- (void)noteFrontDisplay:(id)display {
+    if (!display) {
+        _frontBundleID = nil;
+    } else {
+        NSString *bid = nil;
+        @try {
+            if ([display respondsToSelector:@selector(bundleIdentifier)]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(display, @selector(bundleIdentifier));
+                if ([v isKindOfClass:[NSString class]] && [v length]) bid = v;
+            }
+        } @catch (__unused NSException *e) {}
+        _frontBundleID = bid ?: @"<unknown-app>";
+    }
+    _frontKnown = YES;
+    _lastFrontPoll = CACurrentMediaTime();
+    [self updateVisibility];
+}
+
+- (void)noteCoverSheetVisible:(BOOL)visible controller:(id)controller {
+    if ([controller isKindOfClass:[UIViewController class]]) {
+        _coverVC = controller;
+    }
+    if (visible) {
+        _coverVisible = YES;
+        // A cover sheet that appears while locked is the lock screen;
+        // one that appears unlocked is Notification Center, which
+        // keeps the underlying home/app classification.
+        if ([self uiLocked]) _coverIsLockSession = YES;
+    } else {
+        _coverVisible = NO;
+        _coverIsLockSession = NO;
+    }
+    [self updateVisibility];
+    // Lock state can settle a beat after the transition starts.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [self updateVisibility]; });
+}
+
+- (void)noteLockStateChanged {
+    if ([self isLocked] && _coverVisible) _coverIsLockSession = YES;
+    [self updateVisibility];
+}
+
+- (void)visibilityTimerFired:(NSTimer *)timer {
+    [self updateVisibility];
 }
 
 - (void)setupMediaRemote {
@@ -611,12 +844,12 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)updateVisibility {
     RHPrefs *p = RHPrefs.shared;
-    BOOL locked = [self isLocked];
+    RHDisplayState state = [self currentDisplayState];
     BOOL inScope;
     switch (p.displayScope) {
-        case 0:  inScope = _springBoardActive && !locked; break; // home only
-        case 2:  inScope = YES; break;                           // always (best effort)
-        default: inScope = _springBoardActive || locked; break;  // home + lock
+        case 0:  inScope = (state == RHDisplayStateHome); break; // home only
+        case 2:  inScope = YES; break;                           // always
+        default: inScope = (state != RHDisplayStateApp); break;  // home + lock
     }
     BOOL shouldShow = p.enabled && inScope &&
                       (_provider.playing || p.showWhenPaused);
