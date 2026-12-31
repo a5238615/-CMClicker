@@ -1,13 +1,16 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
-// v1.2.3: Dynamic-Island-style real audio tuning. The Mitsuha
-// defaults (wave style, FFT off, 8 points, 30 fps, gain 50,
-// opacity 0.7) plus the simulation still drawing underneath made
-// the connected real view look fake; now the config is created
-// with a bars/FFT recipe, 60 fps, stronger gain/sensitivity,
-// Rhythm-linked points/colors, and the simulation layer is fully
-// suppressed while the real view is active.
+// v1.2.4: visibility-first fix. v1.2.3 created the Mitsuha config
+// via initWithDictionary: recipe and fully suppressed the
+// simulation, and the rhythm vanished on device (blank real view
+// + no simulation underneath). Back to the v1.2.2-proven
+// initWithAppName: path, tuning kept via guarded KVC, and a
+// watchdog: the simulation is only suppressed after the real
+// view is verified to actually draw pixels; a blank real view
+// falls back to simulation so the rhythm can never disappear.
+// v1.2.3: Dynamic-Island-style real audio tuning (bars/FFT,
+// 60 fps, stronger gain/sensitivity, Rhythm-linked points/colors).
 // v1.2.2: adaptive color vs background (see RHAdaptColor) so the
 // rhythm never blends into a same-colored wallpaper/background.
 // v1.2.1: real audio via libmitsuhaforever (libmitsuha6 pkg) when
@@ -342,7 +345,8 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic) BOOL mirror;
 @property (nonatomic) BOOL adaptiveColor;   // contrast vs background (v1.2.2)
 @property (nonatomic) double bgLuminance;   // 0-1, -1 = unknown
-@property (nonatomic) BOOL suppressSimulation; // real view active: draw nothing
+@property (nonatomic) BOOL suppressSimulation; // verified real view: draw nothing
+@property (nonatomic) double simulationDim;    // 1 = full, <1 while real view unverified
 @end
 
 @implementation RHView
@@ -355,6 +359,7 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         _secondaryColor = UIColor.systemPinkColor;
         _levels = @[];
         _bgLuminance = -1;
+        _simulationDim = 1.0;
     }
     return self;
 }
@@ -420,6 +425,8 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     NSInteger count = (NSInteger)self.levels.count;
     if (count == 0) return;
     CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (self.simulationDim < 0.999)
+        CGContextSetAlpha(ctx, (CGFloat)RHClamp(self.simulationDim, 0.05, 1.0));
     CGFloat w = rect.size.width, h = rect.size.height;
     if (self.adaptiveColor) {
         // Contrasting halo so shapes stay visible even where the
@@ -652,7 +659,12 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     UIView *_mshfView;     // its real-audio view, embedded when active
     BOOL _mshfProbed;
     BOOL _mshfStarted;
-    NSString *_mshfRecipe; // style/colorMode/spacing signature of live config
+    BOOL _realVerified;    // real view confirmed drawing pixels
+    BOOL _realFallback;    // blank real view: simulation watchdog on
+    NSInteger _realGoodChecks;
+    CFTimeInterval _realBlankSince;
+    CFTimeInterval _realRetryTime;
+    CFTimeInterval _realLastCheck;
     NSString *_realStatus;
     CADisplayLink *_link;
     RHLevelProvider *_provider;
@@ -1149,12 +1161,6 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                   MAX(1, MIN(RHPrefs.shared.bars, 32));
     return RHClamp(slot * 0.30, 2, 10);
 }
-- (NSString *)mshfRecipeSignature {
-    return [NSString stringWithFormat:@"%ld|%ld|%.0f|%.0f",
-            (long)[self mshfStyle], (long)[self mshfColorMode],
-            [self mshfBarSpacing], [self mshfBarRadius]];
-}
-
 - (UIView *)viewFromConfig:(id)config {
     @try {
         SEL viewSel = NSSelectorFromString(@"view");
@@ -1228,10 +1234,12 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             primary = RHAdaptColor(primary, lum);
             secondary = RHAdaptColor(secondary, lum);
         }
-        double alpha = RHClamp(p.opacity, 10, 100) / 100.0;
-        primary = [primary colorWithAlphaComponent:alpha];
-        secondary = [p.gradient ? secondary : primary
-                     colorWithAlphaComponent:alpha];
+        // Full-strength color: Rhythm's opacity already applies via
+        // the container view alpha; applying it here too squared it
+        // and could make the real view nearly invisible.
+        primary = [primary colorWithAlphaComponent:1.0];
+        secondary = [(p.gradient ? secondary : primary)
+                     colorWithAlphaComponent:1.0];
         @try {
             SEL sel = NSSelectorFromString(@"updateWaveColor:subwaveColor:");
             if ([_mshfView respondsToSelector:sel]) {
@@ -1257,21 +1265,19 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         } @catch (__unused NSException *e) {}
     }
     _mshfStarted = NO;
+    _realVerified = NO;
+    _realFallback = NO;
+    _realGoodChecks = 0;
+    _realBlankSince = 0;
     [_mshfView removeFromSuperview];
     _mshfView = nil;
     _mshfConfig = nil;
-    _mshfRecipe = nil;
     _view.suppressSimulation = NO;
+    _view.simulationDim = 1.0;
     [_view setNeedsDisplay];
 }
 
 - (void)probeRealAudio {
-    // Creation-time recipe changed (style/color/spacing): rebuild.
-    if (_mshfView &&
-        ![[self mshfRecipeSignature] isEqualToString:_mshfRecipe]) {
-        [self teardownRealAudio];
-        _mshfProbed = NO;
-    }
     if (_mshfProbed) { [self configureRealAudio]; return; }
     _mshfProbed = YES;
     @try {
@@ -1284,25 +1290,11 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             [self writeRealStatus:@"检测到库但未找到 MSHFConfig 类（模拟中）"];
             return;
         }
-        // Preferred: creation-time recipe dictionary (the same way
-        // MitsuhaSix's preview builds a config), so style/colorMode
-        // actually take effect instead of Mitsuha's wave defaults.
-        NSDictionary *recipe = @{
-            @"style" : @([self mshfStyle]),
-            @"colorMode" : @([self mshfColorMode]),
-            @"barSpacing" : @([self mshfBarSpacing]),
-            @"barCornerRadius" : @([self mshfBarRadius]),
-            @"lineThickness" : @4,
-        };
+        // v1.2.2-proven path only: initWithAppName:. The v1.2.3
+        // initWithDictionary: recipe config produced a blank view
+        // on device, so it is gone. Own appName first so the user's
+        // disabled Mitsuha surfaces cannot switch Rhythm off.
         NSMutableArray<id> *candidates = [NSMutableArray array];
-        SEL dictSel = NSSelectorFromString(@"initWithDictionary:");
-        if ([cls instancesRespondToSelector:dictSel]) {
-            id config = ((id (*)(id, SEL, id))objc_msgSend)(
-                [cls alloc], dictSel, recipe);
-            if (config) [candidates addObject:config];
-        }
-        // Fallback: own appName first so the user's disabled Mitsuha
-        // surfaces cannot switch Rhythm's config off.
         SEL initSel = NSSelectorFromString(@"initWithAppName:");
         if ([cls instancesRespondToSelector:initSel]) {
             for (NSString *appName in @[@"Rhythm", @"Springboard",
@@ -1313,7 +1305,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             }
         }
         if (!candidates.count) {
-            [self writeRealStatus:@"检测到服务但接口不兼容（模拟中）：无 initWithDictionary:/initWithAppName:"];
+            [self writeRealStatus:@"检测到服务但接口不兼容（模拟中）：无 initWithAppName:"];
             return;
         }
         for (id config in candidates) {
@@ -1326,9 +1318,13 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             if (!view) continue;
             _mshfConfig = config;
             _mshfView = view;
-            _mshfRecipe = [[self mshfRecipeSignature] copy];
+            _realVerified = NO;
+            _realFallback = NO;
+            _realGoodChecks = 0;
+            _realBlankSince = 0;
             _mshfView.userInteractionEnabled = NO;
-            _mshfView.hidden = YES;
+            _mshfView.hidden = NO;
+            _mshfView.alpha = 1.0;
             _mshfView.frame = _view.bounds;
             _mshfView.autoresizingMask =
                 UIViewAutoresizingFlexibleWidth |
@@ -1342,7 +1338,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                 if (reg) reg(config);
             } @catch (__unused NSException *e) {}
             [self configureRealAudio];
-            [self writeRealStatus:@"已接通：真实音频（条形/FFT/60fps 灵动岛调优）"];
+            [self writeRealStatus:@"已接通：真实音频确认画面中（模拟保底显示）"];
             return;
         }
         [self writeRealStatus:@"检测到服务但视图创建失败（模拟中）"];
@@ -1352,38 +1348,108 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     }
 }
 - (BOOL)realAudioActive {
-    return RHPrefs.shared.realAudio && _mshfView != nil;
+    return RHPrefs.shared.realAudio && _mshfView != nil && !_realFallback;
 }
+
+// Watchdog blank check: render the real view into a tiny bitmap
+// and count non-transparent pixels. Throttled by the caller.
+- (BOOL)realViewDrawsPixels {
+    if (!_mshfView || _mshfView.hidden || _mshfView.alpha < 0.05)
+        return NO;
+    CGRect b = _mshfView.bounds;
+    if (b.size.width < 4 || b.size.height < 4) return NO;
+    const int W = 64, H = 16;
+    unsigned char *pixels = calloc(W * H * 4, 1);
+    if (!pixels) return NO;
+    BOOL draws = NO;
+    @try {
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(
+            pixels, W, H, 8, W * 4, space, kCGImageAlphaPremultipliedLast);
+        if (ctx) {
+            CGContextScaleCTM(ctx, W / b.size.width, H / b.size.height);
+            [_mshfView.layer renderInContext:ctx];
+            int lit = 0;
+            for (int i = 0; i < W * H; i++)
+                if (pixels[i * 4 + 3] > 24) lit++;
+            draws = lit > (W * H) / 200; // >0.5% coverage
+            CGContextRelease(ctx);
+        }
+        CGColorSpaceRelease(space);
+    } @catch (__unused NSException *e) { draws = NO; }
+    free(pixels);
+    return draws;
+}
+
 // The Mitsuha view only animates between start/stop; drive it from
-// playback + overlay visibility, exactly once per transition. While
-// it is active the simulation layer is fully suppressed (v1.2.3:
-// drawing underneath made the real rhythm look fake).
+// playback + overlay visibility, exactly once per transition.
+// Visibility-first (v1.2.4): the simulation is dimmed but kept
+// until the real view is verified drawing; a real view that stays
+// blank while playing falls back to full simulation (retrying the
+// real view every 30 s), so the rhythm can never vanish.
 - (void)updateRealAudioPlayback {
-    BOOL active = [self realAudioActive];
-    if (_view.suppressSimulation != active) {
-        _view.suppressSimulation = active;
-        [_view setNeedsDisplay];
+    CFTimeInterval now = CACurrentMediaTime();
+    if (_realFallback && _mshfView && RHPrefs.shared.realAudio &&
+        now >= _realRetryTime) {
+        _realFallback = NO;
+        _realVerified = NO;
+        _realGoodChecks = 0;
+        _realBlankSince = 0;
+        [self writeRealStatus:@"已接通：真实音频确认画面中（模拟保底显示）"];
     }
-    if (!_mshfView) return;
+    BOOL active = [self realAudioActive];
+    if (_mshfView) {
+        _mshfView.hidden = !active;
+        if (active) _mshfView.alpha = 1.0;
+    }
     BOOL want = active && !_window.hidden &&
                 (_provider.playing || RHPrefs.shared.showWhenPaused);
-    if (active && _mshfView.hidden) {
-        _mshfView.alpha = 0;
-        _mshfView.hidden = NO;
-        [UIView animateWithDuration:0.25 animations:^{
-            self->_mshfView.alpha = 1.0;
-        }];
-    } else {
-        _mshfView.hidden = !active;
+    if (want != _mshfStarted) {
+        _mshfStarted = want;
+        @try {
+            SEL sel = NSSelectorFromString(want ? @"start" : @"stop");
+            if ([_mshfView respondsToSelector:sel]) {
+                ((void (*)(id, SEL))objc_msgSend)(_mshfView, sel);
+            }
+        } @catch (__unused NSException *e) {}
+        if (want) _realBlankSince = 0;
     }
-    if (want == _mshfStarted) return;
-    _mshfStarted = want;
-    @try {
-        SEL sel = NSSelectorFromString(want ? @"start" : @"stop");
-        if ([_mshfView respondsToSelector:sel]) {
-            ((void (*)(id, SEL))objc_msgSend)(_mshfView, sel);
+    // Watchdog, throttled to twice a second, only while the real
+    // view should be on screen and playing.
+    if (want && now - _realLastCheck > 0.5) {
+        _realLastCheck = now;
+        if ([self realViewDrawsPixels]) {
+            _realBlankSince = 0;
+            if (!_realVerified && ++_realGoodChecks >= 2) {
+                _realVerified = YES;
+                [self writeRealStatus:@"已接通：真实音频律动显示中"];
+            }
+        } else {
+            _realGoodChecks = 0;
+            if (_realBlankSince == 0) _realBlankSince = now;
+            else if (now - _realBlankSince > 3.0) {
+                _realVerified = NO;
+                _realFallback = YES;
+                _realRetryTime = now + 30.0;
+                _mshfStarted = NO;
+                @try {
+                    SEL sel = NSSelectorFromString(@"stop");
+                    if ([_mshfView respondsToSelector:sel])
+                        ((void (*)(id, SEL))objc_msgSend)(_mshfView, sel);
+                } @catch (__unused NSException *e) {}
+                _mshfView.hidden = YES;
+                [self writeRealStatus:@"真实视图无画面，已自动恢复模拟保底显示（30 秒后重试真实音频）"];
+            }
         }
-    } @catch (__unused NSException *e) {}
+    }
+    BOOL suppress = active && _realVerified;
+    double dim = (active && !_realVerified) ? 0.35 : 1.0;
+    if (_view.suppressSimulation != suppress ||
+        fabs(_view.simulationDim - dim) > 0.01) {
+        _view.suppressSimulation = suppress;
+        _view.simulationDim = dim;
+        [_view setNeedsDisplay];
+    }
 }
 
 // --- Background luminance sampling (v1.2.2) ---
@@ -1537,7 +1603,9 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         [self writeRealStatus:@"真实音频开关已关（模拟中）"];
     } else if (_mshfView && _realStatus &&
                [_realStatus hasPrefix:@"真实音频开关已关"]) {
-        [self writeRealStatus:@"已接通：真实音频（条形/FFT/60fps 灵动岛调优）"];
+        [self writeRealStatus:_realVerified
+            ? @"已接通：真实音频律动显示中"
+            : @"已接通：真实音频确认画面中（模拟保底显示）"];
     }
     if (_mshfView) {
         _mshfView.frame = _view.bounds;
@@ -1581,9 +1649,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)tick:(CADisplayLink *)link {
     RHPrefs *p = RHPrefs.shared;
-    if ([self realAudioActive]) {
-        // Real view owns the picture; do not run/draw the simulation
-        // underneath it (that double image is what looked fake).
+    if ([self realAudioActive] && _realVerified) {
+        // Verified real view owns the picture; simulation suppressed.
         if (!_view.suppressSimulation) {
             _view.suppressSimulation = YES;
             [_view setNeedsDisplay];
@@ -1596,6 +1663,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         }
         return;
     }
+    // Not verified yet (or fallback): simulation keeps drawing,
+    // dimmed while the real view is being confirmed.
     if (_view.suppressSimulation) _view.suppressSimulation = NO;
     _view.levels = [_provider levelsForCount:p.bars time:link.timestamp
                                  sensitivity:p.sensitivity];
