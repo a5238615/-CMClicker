@@ -1,6 +1,13 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.2.3: Dynamic-Island-style real audio tuning. The Mitsuha
+// defaults (wave style, FFT off, 8 points, 30 fps, gain 50,
+// opacity 0.7) plus the simulation still drawing underneath made
+// the connected real view look fake; now the config is created
+// with a bars/FFT recipe, 60 fps, stronger gain/sensitivity,
+// Rhythm-linked points/colors, and the simulation layer is fully
+// suppressed while the real view is active.
 // v1.2.2: adaptive color vs background (see RHAdaptColor) so the
 // rhythm never blends into a same-colored wallpaper/background.
 // v1.2.1: real audio via libmitsuhaforever (libmitsuha6 pkg) when
@@ -335,6 +342,7 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic) BOOL mirror;
 @property (nonatomic) BOOL adaptiveColor;   // contrast vs background (v1.2.2)
 @property (nonatomic) double bgLuminance;   // 0-1, -1 = unknown
+@property (nonatomic) BOOL suppressSimulation; // real view active: draw nothing
 @end
 
 @implementation RHView
@@ -406,6 +414,9 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     CGContextRestoreGState(ctx);
 }
 - (void)drawRect:(CGRect)rect {
+    // Real-audio view (a subview) is showing: the simulation must
+    // not draw underneath it, or the fake wave steals the picture.
+    if (self.suppressSimulation) return;
     NSInteger count = (NSInteger)self.levels.count;
     if (count == 0) return;
     CGContextRef ctx = UIGraphicsGetCurrentContext();
@@ -641,6 +652,7 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     UIView *_mshfView;     // its real-audio view, embedded when active
     BOOL _mshfProbed;
     BOOL _mshfStarted;
+    NSString *_mshfRecipe; // style/colorMode/spacing signature of live config
     NSString *_realStatus;
     CADisplayLink *_link;
     RHLevelProvider *_provider;
@@ -1082,20 +1094,65 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     return objc_getClass("MSHFConfig") != nil;
 }
 
-- (void)forceEnableConfig:(id)config {
-    // Only Rhythm's own config instance; user Mitsuha switches and
-    // prefs files are untouched. All keys guarded.
-    for (NSString *key in @[@"enabled", @"keepServerActive",
-                             @"alwaysActive", @"serverAlwaysActive"]) {
+- (void)setGuardedValue:(id)value forKeys:(NSArray<NSString *> *)keys
+               onObject:(id)object {
+    if (!object || !value) return;
+    for (NSString *key in keys) {
         @try {
-            if ([config respondsToSelector:
-                    NSSelectorFromString([NSString stringWithFormat:
-                        @"set%@%@:", [key substringToIndex:1].uppercaseString,
-                        [key substringFromIndex:1]])]) {
-                [config setValue:@YES forKey:key];
+            NSString *setter = [NSString stringWithFormat:@"set%@%@:",
+                [key substringToIndex:1].uppercaseString,
+                [key substringFromIndex:1]];
+            if ([object respondsToSelector:NSSelectorFromString(setter)]) {
+                [object setValue:value forKey:key];
             }
         } @catch (__unused NSException *e) {}
     }
+}
+
+- (void)forceEnableConfig:(id)config {
+    // Only Rhythm's own config instance; user Mitsuha switches and
+    // prefs files are untouched. All keys guarded.
+    [self setGuardedValue:@YES
+                  forKeys:@[@"enabled", @"keepServerActive",
+                            @"alwaysActive", @"serverAlwaysActive",
+                            @"keepsAudioCaptureWarm"]
+                 onObject:config];
+}
+
+// MSHF style enum (MitsuhaSix prefs): Wave 0, Bars 1, Line 2,
+// Dots 3, Siri 4. Color mode: Artwork 0, Siri 1, Custom 2.
+// Style/colorMode/barSpacing/barCornerRadius/lineThickness are
+// creation-time "recipe" values in MitsuhaSix's own preview, so a
+// change in any of them recreates the config+view (see recipe
+// signature in ensureRealAudio).
+- (NSInteger)mshfStyle {
+    switch (RHPrefs.shared.style) {
+        case 1:  return 0; // wave
+        case 2:  return 3; // dots
+        case 4:  return 2; // line
+        default: return 1; // bars/capsule/blocks/ring -> compact bars
+    }
+}
+- (NSInteger)mshfColorMode {
+    NSString *color = RHPrefs.shared.color;
+    if ([color isEqualToString:@"artwork"]) return 0;
+    if ([color isEqualToString:@"rainbow"]) return 1; // Siri dynamic
+    return 2; // custom (preset/custom/gradient via updateWaveColor)
+}
+- (double)mshfBarSpacing {
+    double slot = _view.bounds.size.width /
+                  MAX(1, MIN(RHPrefs.shared.bars, 32));
+    return RHClamp(slot * 0.35, 2, 8);
+}
+- (double)mshfBarRadius {
+    double slot = _view.bounds.size.width /
+                  MAX(1, MIN(RHPrefs.shared.bars, 32));
+    return RHClamp(slot * 0.30, 2, 10);
+}
+- (NSString *)mshfRecipeSignature {
+    return [NSString stringWithFormat:@"%ld|%ld|%.0f|%.0f",
+            (long)[self mshfStyle], (long)[self mshfColorMode],
+            [self mshfBarSpacing], [self mshfBarRadius]];
 }
 
 - (UIView *)viewFromConfig:(id)config {
@@ -1115,8 +1172,107 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     return nil;
 }
 
+// Dynamic-Island tuning + Rhythm settings sync. Mitsuha defaults
+// (wave, FFT off, 8 points, 30 fps, gain 50, sensitivity 1,
+// opacity 0.7) look like a slow translucent wave; bars + FFT
+// spectrum + 60 fps + stronger gain/sensitivity is what makes
+// the beats jump. Called on creation and on every applyPrefs, so
+// Rhythm style/color/bars/sensitivity changes reach the real view.
+- (void)configureRealAudio {
+    if (!_mshfConfig || !_mshfView) return;
+    RHPrefs *p = RHPrefs.shared;
+    double scale = sqrt(RHClamp(p.sensitivity, 10, 200) / 100.0);
+    NSInteger points = MIN(MAX(p.bars, 8), 32); // Mitsuha slider max
+    [self forceEnableConfig:_mshfConfig];
+    [self setGuardedValue:@([self mshfStyle])
+                  forKeys:@[@"style"] onObject:_mshfConfig];
+    [self setGuardedValue:@([self mshfColorMode])
+                  forKeys:@[@"colorMode"] onObject:_mshfConfig];
+    [self setGuardedValue:@YES
+                  forKeys:@[@"enableFFT", @"EnableFFT", @"fftEnabled",
+                            @"frequenciesEnabled"]
+                 onObject:_mshfConfig];
+    [self setGuardedValue:@0
+                  forKeys:@[@"waveOffsetOffset"] onObject:_mshfConfig];
+
+    [self setGuardedValue:@(points)
+                  forKeys:@[@"numberOfPoints"] onObject:_mshfView];
+    [self setGuardedValue:@60
+                  forKeys:@[@"preferredFramesPerSecond", @"framesPerSecond",
+                            @"fps"]
+                 onObject:_mshfView];
+    [self setGuardedValue:@(RHClamp(90.0 * scale, 30, 130))
+                  forKeys:@[@"gain"] onObject:_mshfView];
+    [self setGuardedValue:@(RHClamp(1.35 * scale, 0.25, 4.0))
+                  forKeys:@[@"sensitivity"] onObject:_mshfView];
+    // Limiter 0 is Mitsuha's own default (no height limit); keep it
+    // so beats are not clipped flat.
+    [self setGuardedValue:@0 forKeys:@[@"limiter"] onObject:_mshfView];
+    // Audio feature mode: Waveform 0, Spectrum (FFT) 1.
+    [self setGuardedValue:@1
+                  forKeys:@[@"audioFeatureMode"] onObject:_mshfView];
+    [self setGuardedValue:@YES
+                  forKeys:@[@"enableFFT", @"fftEnabled"]
+                 onObject:_mshfView];
+
+    // Color: follow Rhythm's color settings. Rainbow maps to the
+    // Siri dynamic color mode (recipe); everything else is pushed
+    // explicitly, adaptive-background adjusted like the simulation.
+    if ([self mshfColorMode] != 1) {
+        double lum = p.adaptiveColor ? _view.bgLuminance : -1;
+        UIColor *primary = [self resolvedColor];
+        UIColor *secondary = [UIColor colorWithRed:p.color2R / 255.0
+                                             green:p.color2G / 255.0
+                                              blue:p.color2B / 255.0 alpha:1];
+        if (p.adaptiveColor) {
+            primary = RHAdaptColor(primary, lum);
+            secondary = RHAdaptColor(secondary, lum);
+        }
+        double alpha = RHClamp(p.opacity, 10, 100) / 100.0;
+        primary = [primary colorWithAlphaComponent:alpha];
+        secondary = [p.gradient ? secondary : primary
+                     colorWithAlphaComponent:alpha];
+        @try {
+            SEL sel = NSSelectorFromString(@"updateWaveColor:subwaveColor:");
+            if ([_mshfView respondsToSelector:sel]) {
+                ((void (*)(id, SEL, CGColorRef, CGColorRef))objc_msgSend)(
+                    _mshfView, sel, primary.CGColor, secondary.CGColor);
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    _mshfView.alpha = 1.0;
+    _mshfView.frame = _view.bounds;
+    _mshfView.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _mshfView.clipsToBounds = NO;
+}
+
+- (void)teardownRealAudio {
+    if (_mshfView && _mshfStarted) {
+        @try {
+            SEL sel = NSSelectorFromString(@"stop");
+            if ([_mshfView respondsToSelector:sel]) {
+                ((void (*)(id, SEL))objc_msgSend)(_mshfView, sel);
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    _mshfStarted = NO;
+    [_mshfView removeFromSuperview];
+    _mshfView = nil;
+    _mshfConfig = nil;
+    _mshfRecipe = nil;
+    _view.suppressSimulation = NO;
+    [_view setNeedsDisplay];
+}
+
 - (void)probeRealAudio {
-    if (_mshfProbed) return;
+    // Creation-time recipe changed (style/color/spacing): rebuild.
+    if (_mshfView &&
+        ![[self mshfRecipeSignature] isEqualToString:_mshfRecipe]) {
+        [self teardownRealAudio];
+        _mshfProbed = NO;
+    }
+    if (_mshfProbed) { [self configureRealAudio]; return; }
     _mshfProbed = YES;
     @try {
         if (![self loadMitsuhaLibrary]) {
@@ -1128,37 +1284,70 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             [self writeRealStatus:@"检测到库但未找到 MSHFConfig 类（模拟中）"];
             return;
         }
+        // Preferred: creation-time recipe dictionary (the same way
+        // MitsuhaSix's preview builds a config), so style/colorMode
+        // actually take effect instead of Mitsuha's wave defaults.
+        NSDictionary *recipe = @{
+            @"style" : @([self mshfStyle]),
+            @"colorMode" : @([self mshfColorMode]),
+            @"barSpacing" : @([self mshfBarSpacing]),
+            @"barCornerRadius" : @([self mshfBarRadius]),
+            @"lineThickness" : @4,
+        };
+        NSMutableArray<id> *candidates = [NSMutableArray array];
+        SEL dictSel = NSSelectorFromString(@"initWithDictionary:");
+        if ([cls instancesRespondToSelector:dictSel]) {
+            id config = ((id (*)(id, SEL, id))objc_msgSend)(
+                [cls alloc], dictSel, recipe);
+            if (config) [candidates addObject:config];
+        }
+        // Fallback: own appName first so the user's disabled Mitsuha
+        // surfaces cannot switch Rhythm's config off.
         SEL initSel = NSSelectorFromString(@"initWithAppName:");
-        if (![cls instancesRespondToSelector:initSel]) {
-            [self writeRealStatus:@"检测到服务但接口不兼容（模拟中）：无 initWithAppName:"];
+        if ([cls instancesRespondToSelector:initSel]) {
+            for (NSString *appName in @[@"Rhythm", @"Springboard",
+                                        @"HomeScreen"]) {
+                id config = ((id (*)(id, SEL, id))objc_msgSend)(
+                    [cls alloc], initSel, appName);
+                if (config) [candidates addObject:config];
+            }
+        }
+        if (!candidates.count) {
+            [self writeRealStatus:@"检测到服务但接口不兼容（模拟中）：无 initWithDictionary:/initWithAppName:"];
             return;
         }
-        // Own appName first so the user's disabled Mitsuha surfaces
-        // cannot switch Rhythm's config off; known names as fallback.
-        for (NSString *appName in @[@"Rhythm", @"Springboard", @"HomeScreen"]) {
-            id config = ((id (*)(id, SEL, id))objc_msgSend)(
-                [cls alloc], initSel, appName);
-            if (!config) continue;
+        for (id config in candidates) {
             [self forceEnableConfig:config];
+            [self setGuardedValue:@([self mshfStyle])
+                          forKeys:@[@"style"] onObject:config];
+            [self setGuardedValue:@([self mshfColorMode])
+                          forKeys:@[@"colorMode"] onObject:config];
             UIView *view = [self viewFromConfig:config];
             if (!view) continue;
             _mshfConfig = config;
             _mshfView = view;
+            _mshfRecipe = [[self mshfRecipeSignature] copy];
             _mshfView.userInteractionEnabled = NO;
             _mshfView.hidden = YES;
             _mshfView.frame = _view.bounds;
             _mshfView.autoresizingMask =
-                UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                UIViewAutoresizingFlexibleWidth |
+                UIViewAutoresizingFlexibleHeight;
             [_view addSubview:_mshfView];
-            [self writeRealStatus:[NSString stringWithFormat:
-                @"已接通：真实音频视图已激活（%@）", appName]];
+            // If Mitsuha's SpringBoard tweak is loaded, register so
+            // artwork color / playback eligibility are handled.
+            @try {
+                void (*reg)(id) = (void (*)(id))dlsym(
+                    RTLD_DEFAULT, "MSHFRegisterSpringBoardConfig");
+                if (reg) reg(config);
+            } @catch (__unused NSException *e) {}
+            [self configureRealAudio];
+            [self writeRealStatus:@"已接通：真实音频（条形/FFT/60fps 灵动岛调优）"];
             return;
         }
         [self writeRealStatus:@"检测到服务但视图创建失败（模拟中）"];
     } @catch (__unused NSException *e) {
-        _mshfConfig = nil;
-        [_mshfView removeFromSuperview];
-        _mshfView = nil;
+        [self teardownRealAudio];
         [self writeRealStatus:@"检测到服务但激活异常（模拟中）"];
     }
 }
@@ -1166,12 +1355,27 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     return RHPrefs.shared.realAudio && _mshfView != nil;
 }
 // The Mitsuha view only animates between start/stop; drive it from
-// playback + overlay visibility, exactly once per transition.
+// playback + overlay visibility, exactly once per transition. While
+// it is active the simulation layer is fully suppressed (v1.2.3:
+// drawing underneath made the real rhythm look fake).
 - (void)updateRealAudioPlayback {
+    BOOL active = [self realAudioActive];
+    if (_view.suppressSimulation != active) {
+        _view.suppressSimulation = active;
+        [_view setNeedsDisplay];
+    }
     if (!_mshfView) return;
-    BOOL want = [self realAudioActive] && !_window.hidden &&
+    BOOL want = active && !_window.hidden &&
                 (_provider.playing || RHPrefs.shared.showWhenPaused);
-    _mshfView.hidden = ![self realAudioActive];
+    if (active && _mshfView.hidden) {
+        _mshfView.alpha = 0;
+        _mshfView.hidden = NO;
+        [UIView animateWithDuration:0.25 animations:^{
+            self->_mshfView.alpha = 1.0;
+        }];
+    } else {
+        _mshfView.hidden = !active;
+    }
     if (want == _mshfStarted) return;
     _mshfStarted = want;
     @try {
@@ -1181,7 +1385,6 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         }
     } @catch (__unused NSException *e) {}
 }
-
 
 // --- Background luminance sampling (v1.2.2) ---
 // Average luminance of the wallpaper behind the rhythm frame, via
@@ -1334,7 +1537,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         [self writeRealStatus:@"真实音频开关已关（模拟中）"];
     } else if (_mshfView && _realStatus &&
                [_realStatus hasPrefix:@"真实音频开关已关"]) {
-        [self writeRealStatus:@"已接通：真实音频视图已激活"];
+        [self writeRealStatus:@"已接通：真实音频（条形/FFT/60fps 灵动岛调优）"];
     }
     if (_mshfView) {
         _mshfView.frame = _view.bounds;
@@ -1348,6 +1551,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.userInteractionEnabled = YES;
     _window.dragEnabled = p.enabled;
     [self applyAdaptiveAppearance];
+    [self configureRealAudio]; // sync style/color/bars/sensitivity
     [self updateVisibility];
     [self updateRealAudioPlayback];
 }
@@ -1377,8 +1581,22 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)tick:(CADisplayLink *)link {
     RHPrefs *p = RHPrefs.shared;
-    // Simulation keeps animating underneath the real-audio view, so
-    // a blank real view can never freeze the overlay.
+    if ([self realAudioActive]) {
+        // Real view owns the picture; do not run/draw the simulation
+        // underneath it (that double image is what looked fake).
+        if (!_view.suppressSimulation) {
+            _view.suppressSimulation = YES;
+            [_view setNeedsDisplay];
+        }
+        static CFTimeInterval lastRealCheck;
+        if (link.timestamp - lastRealCheck > 0.5) {
+            lastRealCheck = link.timestamp;
+            [self updateVisibility];
+            [self updateRealAudioPlayback];
+        }
+        return;
+    }
+    if (_view.suppressSimulation) _view.suppressSimulation = NO;
     _view.levels = [_provider levelsForCount:p.bars time:link.timestamp
                                  sensitivity:p.sensitivity];
     if (!_provider.playing && p.showWhenPaused) {

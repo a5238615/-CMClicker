@@ -1,4 +1,4 @@
-# Rhythm 律动 1.2.2
+# Rhythm 律动 1.2.3
 
 独立音乐律动越狱插件（不依赖 Solo），RootHide 原生包 `iphoneos-arm64e`，
 适用于 iPhone 15 Pro Max / iOS 17.3.1 / Relaxin。
@@ -43,3 +43,11 @@ lockstate 通知判断锁定，并轮询 `_accessibilityFrontMostApplication`
 1.2.0 探测的库文件名写错（实际为 libmitsuhaforever.dylib）、未调用 initializeViewWithFrame: 创建视图、且受 Mitsuha 显示开关影响，真实音频从未接上。1.2.1 修复全部三处并在设置页「效果」分区显示真实音频状态（已接通/未检测到及失败环节）。Mitsuha 自己的显示开关可以全关。
 
 MitsuhaSix 本体为 MIT 开源（github.com/ryannair05/MitsuhaSix），但真正采集音频的 AudioSnapshotServer2 与 libmitsuha6 无公开源码，无法随包源码编译集成，也不捆绑第三方预编译二进制。Rhythm 改为运行时探测 libmitsuha6：装有 Mitsuha 6（Chariz 源 https://repo.chariz.com，依赖会自动装齐；RootHide 可能需 RootHide Patcher 转换 rootless 包）时嵌入其真实音频律动视图，位置/大小/拖动/显示范围仍由 Rhythm 控制；未装时自动回退模拟频谱。设置页「真实音频」开关可关。
+
+1.2.3 灵动岛风格调优：此前真实视图用 Mitsuha 默认参数（波浪样式、
+FFT 关、8 点、30fps、增益 50、不透明度 0.7），且模拟动画还在下层
+继续绘制，看起来假。1.2.3 改为条形样式（种类映射：波浪/圆点/线条
+对应 Mitsuha 同名样式，其余为条形）、FFT 频段模式、60fps、增益约
+90/灵敏度约 1.35（随 Rhythm 灵敏度缩放）、点数跟随条数（上限 32）、
+颜色跟随 Rhythm 设置（彩虹映射 Siri 动态色）；真实视图激活时模拟层
+彻底隐藏。无已知电平数据接口可驱动自有绘制，故用 Mitsuha 视图调参。
