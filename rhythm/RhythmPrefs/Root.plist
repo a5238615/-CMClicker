@@ -382,7 +382,21 @@
 			<key>label</key>
 			<string>效果</string>
 		</dict>
-		<dict>
+				<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>realAudio</string>
+			<key>label</key>
+			<string>真实音频（需 Mitsuha 6 服务）</string>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+		</dict>
+<dict>
 			<key>PostNotification</key>
 			<string>com.suifeng.rhythm/ReloadPrefs</string>
 			<key>cell</key>
@@ -504,7 +518,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.1.0 · com.suifeng.rhythm · 更真实的模拟律动</string>
+			<string>Rhythm 1.2.0 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
 			<key>label</key>
 			<string></string>
 		</dict>

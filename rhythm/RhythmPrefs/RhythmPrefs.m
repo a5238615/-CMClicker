@@ -79,7 +79,7 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"gradient", @"color2R", @"color2G", @"color2B",
         @"opacity", @"sensitivity", @"mirror", @"showWhenPaused",
         @"draggable", @"displayScope",
-        @"realAudio", // legacy key from an unreleased build; cleared on reset
+        @"realAudio",
     ];
 }
 
@@ -203,8 +203,9 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow sliderRow:@"第二色 蓝 B" key:@"color2B" min:0 max:255 default:149 integer:YES],
         ]],
         [RHSection section:@"效果"
-                    footer:@"律动为更真实的模拟频谱：分频段包络、鼓点瞬态与峰值回落，由播放状态驱动，非真实音频采样。"
+                    footer:@"真实音频需要 Mitsuha 6 的音频服务（Chariz 源 repo.chariz.com 安装 Mitsuha 6，会自动装 AudioSnapshotServer2 与 libmitsuha6；RootHide 可能需转换）。检测到服务时律动跟真实音乐走，未检测到自动用模拟频谱。"
                       rows:@[
+            [RHRow switchRow:@"真实音频（需 Mitsuha 6 服务）" key:@"realAudio" default:YES],
             [RHRow sliderRow:@"不透明度 %" key:@"opacity" min:10 max:100 default:90 integer:NO],
             [RHRow sliderRow:@"灵敏度 %" key:@"sensitivity" min:10 max:200 default:100 integer:NO],
             [RHRow switchRow:@"左右镜像" key:@"mirror" default:YES],
@@ -214,7 +215,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.1.0 · com.suifeng.rhythm · 更真实的模拟律动"
+                    footer:@"Rhythm 1.2.0 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],

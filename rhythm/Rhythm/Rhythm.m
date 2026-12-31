@@ -1,7 +1,8 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
-// v1.1.0: much more realistic simulated spectrum — separate
+// v1.2.0: real audio via libmitsuha6 when installed (see probeRealAudio);
+// otherwise the v1.1.0 realistic simulated spectrum — separate
 // bass/mid/high envelopes, beat transients with random accents and
 // occasional fills, slow phrase dynamics, neighbour correlation,
 // fast attack / slow release and gravity peak-fall. This is still
@@ -44,6 +45,7 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) BOOL showWhenPaused;
 @property (nonatomic) BOOL draggable; // legacy key, kept for compat; dragging is always on (v1.0.4)
 @property (nonatomic) NSInteger displayScope; // 0 home only, 1 home+lock, 2 always
+@property (nonatomic) BOOL realAudio; // use libmitsuha6 real audio when available
 + (instancetype)shared;
 - (void)reload;
 - (void)writePosX:(double)x posY:(double)y;
@@ -94,6 +96,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     _showWhenPaused = RHBoolPref(@"showWhenPaused", NO);
     _draggable      = RHBoolPref(@"draggable", NO);
     _displayScope   = (NSInteger)RHClamp(RHDoublePref(@"displayScope", 1), 0, 2);
+    _realAudio      = RHBoolPref(@"realAudio", YES);
 }
 - (void)writePosX:(double)x posY:(double)y {
     _posX = RHClamp(x, 0, 100);
@@ -542,6 +545,9 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
 @implementation RHController {
     RHWindow *_window;
     RHView *_view;
+    id _mshfConfig;        // MSHFConfig (libmitsuha6), if installed
+    UIView *_mshfView;     // its real-audio view, embedded when active
+    BOOL _mshfProbed;
     CADisplayLink *_link;
     RHLevelProvider *_provider;
     UIColor *_artworkColor;
@@ -906,6 +912,50 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     return presets[p.color] ?: UIColor.whiteColor;
 }
 
+// --- Real audio via libmitsuha6 (Mitsuha 6, MIT) when installed ---
+// AudioSnapshotServer2/libmitsuha6 have no public source, so they are
+// not bundled; Rhythm dlopen-probes the library and embeds its
+// MSHFConfig view (initWithAppName: is the entry MitsuhaSix itself
+// uses). Any failure falls back to the simulated spectrum.
+- (void)probeRealAudio {
+    if (_mshfProbed) return;
+    _mshfProbed = YES;
+    @try {
+        if (!objc_getClass("MSHFConfig")) {
+            NSArray<NSString *> *paths = @[
+                @"/usr/lib/libmitsuha6.dylib",
+                @"/var/jb/usr/lib/libmitsuha6.dylib",
+                @"/Library/MobileSubstrate/DynamicLibraries/libmitsuha6.dylib",
+            ];
+            for (NSString *path in paths) {
+                if (dlopen(path.UTF8String, RTLD_LAZY)) break;
+            }
+        }
+        Class cls = objc_getClass("MSHFConfig");
+        if (!cls) return;
+        SEL initSel = NSSelectorFromString(@"initWithAppName:");
+        if (![cls instancesRespondToSelector:initSel]) return;
+        id config = ((id (*)(id, SEL, id))objc_msgSend)([cls alloc], initSel, @"Springboard");
+        if (!config) return;
+        SEL viewSel = NSSelectorFromString(@"view");
+        if (![config respondsToSelector:viewSel]) return;
+        UIView *view = ((id (*)(id, SEL))objc_msgSend)(config, viewSel);
+        if (![view isKindOfClass:[UIView class]]) return;
+        _mshfConfig = config;
+        _mshfView = view;
+        _mshfView.userInteractionEnabled = NO;
+        _mshfView.hidden = YES;
+        [_view addSubview:_mshfView];
+    } @catch (__unused NSException *e) {
+        _mshfConfig = nil;
+        [_mshfView removeFromSuperview];
+        _mshfView = nil;
+    }
+}
+- (BOOL)realAudioActive {
+    return RHPrefs.shared.realAudio && _mshfView != nil;
+}
+
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
     CGRect screen = UIScreen.mainScreen.bounds;
@@ -919,6 +969,12 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.rainbow = [p.color isEqualToString:@"rainbow"];
     _view.gradient = p.gradient && !_view.rainbow;
     _view.alpha = (CGFloat)p.opacity / 100.0;
+    [self probeRealAudio];
+    if (_mshfView) {
+        _mshfView.frame = _view.bounds;
+        _mshfView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _mshfView.hidden = ![self realAudioActive];
+    }
     // Always directly draggable on the home screen (no settings toggle
     // needed); RHWindow hitTest passes all other touches through.
     _window.userInteractionEnabled = YES;
@@ -952,6 +1008,14 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)tick:(CADisplayLink *)link {
     RHPrefs *p = RHPrefs.shared;
+    if ([self realAudioActive]) {
+        static CFTimeInterval lastRealCheck;
+        if (link.timestamp - lastRealCheck > 0.5) {
+            lastRealCheck = link.timestamp;
+            [self updateVisibility];
+        }
+        return;
+    }
     _view.levels = [_provider levelsForCount:p.bars time:link.timestamp
                                  sensitivity:p.sensitivity];
     if (!_provider.playing && p.showWhenPaused) {
