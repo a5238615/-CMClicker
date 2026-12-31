@@ -27,7 +27,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "rhythm-build-${{ github.run_number }}" \
-            Rhythm_1.2.6_iphoneos-arm64e.deb \
-            --title "Rhythm 律动 1.2.6 (build ${{ github.run_number }})" \
-            --notes "独立律动插件 RootHide 原生包 (iphoneos-arm64e)：1.2.2 基线+真实感调优。commit ${{ github.sha }}" \
+            Rhythm_1.2.7_iphoneos-arm64e.deb \
+            --title "Rhythm 律动 1.2.7 (build ${{ github.run_number }})" \
+            --notes "独立律动插件 RootHide 原生包 (iphoneos-arm64e)：中心扩散种类。commit ${{ github.sha }}" \
             --target "${{ github.sha }}"
