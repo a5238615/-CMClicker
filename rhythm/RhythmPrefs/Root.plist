@@ -467,13 +467,13 @@
 			<string>特效种类</string>
 			<key>validTitles</key>
 			<array>
-				<string>星尘落下</string>
-				<string>雪花飘落</string>
-				<string>火花飞溅</string>
+				<string>星尘上升</string>
+				<string>雪花上飘</string>
+				<string>火花上喷</string>
 				<string>气泡上升</string>
-				<string>流星雨</string>
-				<string>爱心飘落</string>
-				<string>音符飘落</string>
+				<string>流星上划</string>
+				<string>爱心上飘</string>
+				<string>音符上飘</string>
 			</array>
 			<key>validValues</key>
 			<array>
@@ -538,7 +538,7 @@
 			<key>key</key>
 			<string>particlesSpeed</string>
 			<key>label</key>
-			<string>下落速度 %</string>
+			<string>运动速度 %</string>
 			<key>max</key>
 			<real>200</real>
 			<key>min</key>
@@ -706,7 +706,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.4.6 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
+			<string>Rhythm 1.4.7 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
 			<key>label</key>
 			<string></string>
 		</dict>

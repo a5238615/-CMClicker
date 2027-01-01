@@ -221,12 +221,12 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow sliderRow:@"玻璃强度 %" key:@"glassIntensity" min:0 max:100 default:70 integer:NO],
             [RHRow switchRow:@"粒子特效" key:@"particles" default:YES],
             [RHRow choiceRow:@"特效种类" key:@"particlesStyle"
-                      titles:@[@"星尘落下", @"雪花飘落", @"火花飞溅", @"气泡上升",
-                               @"流星雨", @"爱心飘落", @"音符飘落"]
+                      titles:@[@"星尘上升", @"雪花上飘", @"火花上喷", @"气泡上升",
+                               @"流星上划", @"爱心上飘", @"音符上飘"]
                       values:@[@0, @1, @2, @3, @4, @5, @6] default:@0],
             [RHRow sliderRow:@"粒子密度 %" key:@"particlesDensity" min:0 max:100 default:50 integer:NO],
             [RHRow sliderRow:@"粒子大小 %" key:@"particlesSize" min:50 max:200 default:100 integer:NO],
-            [RHRow sliderRow:@"下落速度 %" key:@"particlesSpeed" min:50 max:200 default:100 integer:NO],
+            [RHRow sliderRow:@"运动速度 %" key:@"particlesSpeed" min:50 max:200 default:100 integer:NO],
             [RHRow switchRow:@"特效常驻（无音乐也显示）" key:@"particlesAlways" default:NO],
             [RHRow switchRow:@"真实音频（需 Mitsuha 6 服务）" key:@"realAudio" default:YES],
             [RHRow statusRow:@"真实音频状态" key:@"realAudioStatus"],
@@ -239,7 +239,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.4.6 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.4.7 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],

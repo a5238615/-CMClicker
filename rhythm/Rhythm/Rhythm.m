@@ -1,8 +1,11 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
+// v1.4.7: every particle style except bubbles now triggers
+// upward from the rhythm tops (stardust/snow/sparks/meteors/
+// hearts/notes rise 2-3x the rhythm height); bubbles unchanged.
 // v1.4.6: bubbles rise 3-4x the rhythm height (particle layer
 // extended upward); particlesAlways keeps effects resident even
 // with no music / rhythm hidden (display scope still applies).
-// v1.4.5: particle effects falling from the rhythm tops, 7 styles
+// v1.4.5: particle effects from the rhythm tops, 7 styles
 // (stardust / snow / sparks / bubbles / meteors / hearts / notes),
 // switch + style + density/size/speed sliders in the effects section.
 // v1.4.4: status-bar ring removed entirely (native status items are
@@ -187,9 +190,11 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 @end
 
 @implementation RHLevelProvider {
-    NSMutableArray<NSNumber *> *_smoothed;
-    NSMutableArray<NSNumber *> *_peaks;
-    NSMutableArray<NSNumber *> *_seeds;
+    // v1.4.7 perf: plain C buffers, no NSNumber boxing per band.
+    double _smoothed[64];
+    double _peaks[64];
+    double _seeds[64];
+    NSMutableArray<NSNumber *> *_out; // reused output array
     double _beatPhase;      // 0-1 within the current beat
     double _beatInterval;   // seconds per beat, drifts slowly
     double _beatAccent;     // random strength of the current beat
@@ -205,13 +210,11 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 }
 - (instancetype)init {
     if ((self = [super init])) {
-        _smoothed = [NSMutableArray array];
-        _peaks = [NSMutableArray array];
-        _seeds = [NSMutableArray array];
+        _out = [NSMutableArray array];
         for (int i = 0; i < 64; i++) {
-            [_smoothed addObject:@0];
-            [_peaks addObject:@0];
-            [_seeds addObject:@((double)arc4random_uniform(1000) / 1000.0)];
+            _smoothed[i] = 0;
+            _peaks[i] = 0;
+            _seeds[i] = (double)arc4random_uniform(1000) / 1000.0;
         }
         _beatInterval = 0.49; // ~122 BPM
         _beatAccent = 1.0;
@@ -276,10 +279,10 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
         _dynamics += (_dynamicsTarget - _dynamics) * MIN(dt * 0.35, 1.0);
     }
 
-    NSMutableArray<NSNumber *> *targets = [NSMutableArray arrayWithCapacity:count];
+    double targets[64];
     for (NSInteger i = 0; i < count; i++) {
         double frac = count > 1 ? (double)i / (double)(count - 1) : 0;
-        double seed = _seeds[i % 64].doubleValue;
+        double seed = _seeds[i % 64];
         // Bass: kick transient concentrated at the low end.
         double bass = exp(-frac * 3.4) * (0.22 + 0.95 * beat);
         // Snare body around the upper mids.
@@ -301,34 +304,37 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
             ? RHClamp((bass + snare + note + harmonic + mid + high + jitter)
                       * 0.68 * _dynamics * scale, 0.015, 1.0)
             : 0.0;
-        [targets addObject:@(v)];
+        targets[i] = v;
     }
     // Neighbour correlation: real spectra are smooth across bands.
-    NSMutableArray<NSNumber *> *raw = [NSMutableArray arrayWithCapacity:count];
+    double raw[64];
     for (NSInteger i = 0; i < count; i++) {
-        double v = targets[i].doubleValue * 0.62;
-        if (i > 0) v += targets[i - 1].doubleValue * 0.19;
-        if (i + 1 < count) v += targets[i + 1].doubleValue * 0.19;
-        [raw addObject:@(RHClamp(v, 0.0, 1.0))];
+        double v = targets[i] * 0.62;
+        if (i > 0) v += targets[i - 1] * 0.19;
+        if (i + 1 < count) v += targets[i + 1] * 0.19;
+        raw[i] = RHClamp(v, 0.0, 1.0);
     }
     // Fast attack, slow release, peak-hold with gravity fall.
-    NSMutableArray<NSNumber *> *out = [NSMutableArray arrayWithCapacity:count];
+    if ((NSInteger)_out.count != count) {
+        [_out removeAllObjects];
+        for (NSInteger i = 0; i < count; i++) [_out addObject:@0];
+    }
     for (NSInteger i = 0; i < count; i++) {
-        double target = raw[i].doubleValue;
-        double cur = _smoothed[i % 64].doubleValue;
+        double target = raw[i];
+        double cur = _smoothed[i % 64];
         double coeff = target > cur ? 0.78 : 0.16;
         cur += (target - cur) * coeff;
         if (!isfinite(cur)) cur = 0;
         cur = RHClamp(cur, 0.0, 1.0);
-        _smoothed[i % 64] = @(cur);
-        double peak = _peaks[i % 64].doubleValue;
+        _smoothed[i % 64] = cur;
+        double peak = _peaks[i % 64];
         peak = MAX(cur, peak - 0.012 - peak * 0.03);
         if (!isfinite(peak)) peak = cur;
         peak = RHClamp(peak, 0.0, 1.0);
-        _peaks[i % 64] = @(peak);
-        [out addObject:@(RHClamp(MAX(cur, peak * 0.92), 0.0, 1.0))];
+        _peaks[i % 64] = peak;
+        _out[i] = @(RHClamp(MAX(cur, peak * 0.92), 0.0, 1.0));
     }
-    return out;
+    return _out;
 }
 @end
 
@@ -431,6 +437,15 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     // a drum hit jumps at the center first, then the ripple travels
     // outward to both sides with natural attenuation.
     NSMutableArray<NSDictionary *> *_history;
+    // v1.4.7 perf: 17-step color palette + parallel glass palette,
+    // rebuilt only when colors/flags/hue-step actually change.
+    NSArray<UIColor *> *_palette;
+    NSArray<UIColor *> *_glassPalette;
+    UIColor *_palPrimary, *_palSecondary;
+    NSInteger _palStamp;
+    NSInteger _paletteVersion;
+    CGGradientRef _waveGradient;
+    NSInteger _waveGradientVersion;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -448,11 +463,12 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     return self;
 }
 - (void)setLevels:(NSArray<NSNumber *> *)levels {
+    // v1.4.7 perf: no copy and no history bookkeeping unless the
+    // diffusion style actually replays snapshots.
+    if (self.style != 7) { _levels = levels; return; }
     _levels = [levels copy];
     if (!_levels.count) return;
     CFTimeInterval now = CACurrentMediaTime();
-    // Throttle snapshots to ~60 Hz and keep just over the maximum
-    // diffusion delay (0.28 s) of history.
     NSDictionary *last = _history.lastObject;
     if (last && now - [last[@"t"] doubleValue] < 0.012) {
         _history[_history.count - 1] = @{@"t": @(now), @"levels": _levels};
@@ -523,7 +539,35 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     idx = MIN(MAX(idx, 0), (NSInteger)self.levels.count - 1);
     return self.levels.count ? self.levels[idx].doubleValue : 0;
 }
+- (void)ensurePalette {
+    NSInteger stamp = (self.rainbow ? 1 : 0) | (self.gradient ? 2 : 0) |
+        (self.adaptiveColor ? 4 : 0) |
+        ((NSInteger)llround(RHClamp(self.bgLuminance, -1, 1) * 50) << 3) |
+        ((NSInteger)llround(self.huePhase * 90) << 10) |
+        ((NSInteger)llround([self glassK] * 20) << 18);
+    if (_palette && stamp == _palStamp &&
+        _palPrimary == self.primaryColor && _palSecondary == self.secondaryColor)
+        return;
+    _palStamp = stamp;
+    _palPrimary = self.primaryColor;
+    _palSecondary = self.secondaryColor;
+    NSMutableArray<UIColor *> *pal = [NSMutableArray arrayWithCapacity:17];
+    NSMutableArray<UIColor *> *gpal = [NSMutableArray arrayWithCapacity:17];
+    for (int i = 0; i <= 16; i++) {
+        UIColor *c = [self computeColorAtFrac:i / 16.0];
+        [pal addObject:c];
+        [gpal addObject:[self glassFillColor:c]];
+    }
+    _palette = pal;
+    _glassPalette = gpal;
+    _paletteVersion++;
+}
 - (UIColor *)colorAtFrac:(double)frac {
+    [self ensurePalette];
+    NSInteger idx = (NSInteger)llround(RHClamp(frac, 0, 1) * 16);
+    return _palette[idx];
+}
+- (UIColor *)computeColorAtFrac:(double)frac {
     UIColor *base;
     if (self.rainbow) {
         double hue = frac + self.huePhase;
@@ -547,25 +591,29 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 }
 - (void)fillGradientInPath:(UIBezierPath *)path rect:(CGRect)rect {
     CGContextRef ctx = UIGraphicsGetCurrentContext();
+    [self ensurePalette];
+    if (!_waveGradient || _waveGradientVersion != _paletteVersion) {
+        if (_waveGradient) CGGradientRelease(_waveGradient);
+        static CGColorSpaceRef space;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ space = CGColorSpaceCreateDeviceRGB(); });
+        NSArray *colors;
+        if (self.rainbow) {
+            NSMutableArray *stops = [NSMutableArray arrayWithCapacity:7];
+            for (int i = 0; i <= 6; i++)
+                [stops addObject:(id)[self colorAtFrac:i / 6.0].CGColor];
+            colors = stops;
+        } else {
+            colors = @[(id)[self colorAtFrac:0].CGColor,
+                       (id)[self colorAtFrac:1].CGColor];
+        }
+        _waveGradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+        _waveGradientVersion = _paletteVersion;
+    }
     CGContextSaveGState(ctx);
     [path addClip];
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    NSArray *colors;
-    if (self.rainbow) {
-        NSMutableArray *stops = [NSMutableArray array];
-        for (int i = 0; i <= 6; i++) {
-            [stops addObject:(id)[self colorAtFrac:i / 6.0].CGColor];
-        }
-        colors = stops;
-    } else {
-        colors = @[(id)[self colorAtFrac:0].CGColor,
-                   (id)[self colorAtFrac:1].CGColor];
-    }
-    CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
-    CGContextDrawLinearGradient(ctx, grad, CGPointMake(rect.origin.x, 0),
+    CGContextDrawLinearGradient(ctx, _waveGradient, CGPointMake(rect.origin.x, 0),
                                 CGPointMake(rect.origin.x + rect.size.width, 0), 0);
-    CGGradientRelease(grad);
-    CGColorSpaceRelease(space);
     CGContextRestoreGState(ctx);
 }
 
@@ -589,6 +637,11 @@ static UIColor *RHOutlineColor(double bgLuminance) {
                                alpha:1.0 - 0.42 * k];
     }
     return [color colorWithAlphaComponent:1.0 - 0.42 * k];
+}
+- (UIColor *)cachedGlassColor:(UIColor *)color {
+    [self ensurePalette];
+    NSUInteger idx = [_palette indexOfObjectIdenticalTo:color];
+    return idx == NSNotFound ? [self glassFillColor:color] : _glassPalette[idx];
 }
 - (CGGradientRef)glassHighlightGradient {
     static CGGradientRef grad;
@@ -624,8 +677,8 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         [path stroke];
         CGContextRestoreGState(ctx);
     }
-    // Translucent tinted fill (hue preserved).
-    [[self glassFillColor:color] setFill];
+    // Translucent tinted fill (hue preserved, palette-cached).
+    [[self cachedGlassColor:color] setFill];
     [path fill];
     CGContextSaveGState(ctx);
     [path addClip];
@@ -665,7 +718,8 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     double k = [self glassK];
     CGContextSetLineCap(ctx, kCGLineCapRound);
-    if (k > 0.03) {
+    // v1.4.7 perf: dispersion ghosts only when segments are few.
+    if (k > 0.03 && self.levels.count <= 20) {
         CGFloat off = MAX(0.6, width * 0.18) * k;
         [[UIColor colorWithRed:1 green:0.25 blue:0.35 alpha:0.35 * k] setStroke];
         CGContextSetLineWidth(ctx, width);
@@ -679,7 +733,7 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         CGContextAddLineToPoint(ctx, p1.x + off, p1.y);
         CGContextStrokePath(ctx);
     }
-    [[self glassFillColor:color] setStroke];
+    [[self cachedGlassColor:color] setStroke];
     CGContextSetLineWidth(ctx, width);
     CGContextBeginPath(ctx);
     CGContextMoveToPoint(ctx, p0.x, p0.y);
@@ -704,16 +758,10 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     // the simulation under the real view (v1.2.6/1.2.7) made every
     // style look washed out even at 100% opacity.
     CGFloat w = rect.size.width, h = rect.size.height;
-    if (self.glass) {
-        // Soft drop shadow lifts the glass off the wallpaper.
-        CGContextSetShadowWithColor(ctx, CGSizeMake(0, 2), 6.0,
-            [UIColor colorWithWhite:0 alpha:0.28 * [self glassK]].CGColor);
-    } else if (self.adaptiveColor) {
-        // Contrasting halo so shapes stay visible even where the
-        // background is busy / multi-colored.
-        CGContextSetShadowWithColor(ctx, CGSizeZero, 3.0,
-                                    RHOutlineColor(self.bgLuminance).CGColor);
-    }
+    // v1.4.7 perf: no CGContext shadow here. A context shadow is
+    // re-rendered for every fill/stroke (dozens per frame) and was
+    // the single biggest draw cost; glass edge/highlight and the
+    // adaptive color contrast carry the separation instead.
 
     if (self.style == 1) { // wave (filled)
         UIBezierPath *path = [UIBezierPath bezierPath];
@@ -823,21 +871,21 @@ static UIColor *RHOutlineColor(double bgLuminance) {
             CGFloat fh = MAX(bw, (CGFloat)level * (h - 2));
             CGRect fill = CGRectMake(cx - bw / 2, (h - fh) / 2, bw, fh);
             UIBezierPath *shape = [UIBezierPath bezierPathWithRoundedRect:fill cornerRadius:bw / 2];
-            if (self.glass) [self drawGlassPath:shape rect:fill color:col simple:NO];
+            if (self.glass) [self drawGlassPath:shape rect:fill color:col simple:count > 16];
             else { [col setFill]; [shape fill]; }
         } else if (self.style == 6) { // capsule: centered capsule fill, no background track (v1.3.3)
             CGFloat bw = MAX(3.0, slot * 0.58);
             CGFloat fh = MAX(bw, (CGFloat)level * (h - 2));
             CGRect fill = CGRectMake(cx - bw / 2, (h - fh) / 2, bw, fh);
             UIBezierPath *shape = [UIBezierPath bezierPathWithRoundedRect:fill cornerRadius:bw / 2];
-            if (self.glass) [self drawGlassPath:shape rect:fill color:col simple:NO];
+            if (self.glass) [self drawGlassPath:shape rect:fill color:col simple:count > 16];
             else { [col setFill]; [shape fill]; }
         } else if (self.style == 2) { // dots
             CGFloat r = MAX(1.5, slot * 0.32 * (0.35 + 0.65 * level));
             CGFloat cy = h - (CGFloat)level * (h - r * 2) - r;
             CGRect dot = CGRectMake(cx - r, cy - r, r * 2, r * 2);
             UIBezierPath *shape = [UIBezierPath bezierPathWithOvalInRect:dot];
-            if (self.glass) [self drawGlassPath:shape rect:dot color:col simple:NO];
+            if (self.glass) [self drawGlassPath:shape rect:dot color:col simple:count > 16];
             else { [col setFill]; [shape fill]; }
         } else if (self.style == 5) { // blocks (LED-style pixel segments)
             NSInteger rows = 10;
@@ -845,20 +893,42 @@ static UIColor *RHOutlineColor(double bgLuminance) {
             CGFloat rowH = h / rows;
             CGFloat bh = MAX(2.0, rowH * 0.68);
             NSInteger lit = MAX(1, (NSInteger)llround(level * rows));
+            // v1.4.7 perf: one batched path per column (fill +
+            // highlight + edge once) instead of per-block passes.
+            UIBezierPath *shape = [UIBezierPath bezierPath];
+            UIBezierPath *tops = self.glass ? [UIBezierPath bezierPath] : nil;
             for (NSInteger row = 0; row < lit; row++) {
                 CGFloat y = h - (row + 1) * rowH + (rowH - bh) / 2;
                 CGRect blk = CGRectMake(cx - bw / 2, y, bw, bh);
-                UIBezierPath *shape = [UIBezierPath bezierPathWithRoundedRect:blk
-                                                                 cornerRadius:MIN(3.0, bh / 2)];
-                if (self.glass) [self drawGlassPath:shape rect:blk color:col simple:YES];
-                else { [col setFill]; [shape fill]; }
+                [shape appendPath:[UIBezierPath bezierPathWithRoundedRect:blk
+                                                              cornerRadius:MIN(3.0, bh / 2)]];
+                if (tops) {
+                    CGFloat th = MAX(1.0, bh * 0.32);
+                    [tops appendPath:[UIBezierPath bezierPathWithRect:
+                        CGRectMake(blk.origin.x, blk.origin.y, bw, th)]];
+                }
+            }
+            if (self.glass) {
+                [[self cachedGlassColor:col] setFill];
+                [shape fill];
+                CGContextSaveGState(ctx);
+                [shape addClip];
+                [[UIColor colorWithWhite:1 alpha:0.45 * [self glassK]] setFill];
+                [tops fill];
+                CGContextRestoreGState(ctx);
+                [[UIColor colorWithWhite:1 alpha:0.25 + 0.60 * [self glassK]] setStroke];
+                shape.lineWidth = 1.0;
+                [shape stroke];
+            } else {
+                [col setFill];
+                [shape fill];
             }
         } else { // bars
             CGFloat bw = MAX(2.0, slot * 0.62);
             CGFloat bh = MAX(2.0, (CGFloat)level * h);
             CGRect bar = CGRectMake(cx - bw / 2, h - bh, bw, bh);
             UIBezierPath *shape = [UIBezierPath bezierPathWithRoundedRect:bar cornerRadius:bw / 2];
-            if (self.glass) [self drawGlassPath:shape rect:bar color:col simple:NO];
+            if (self.glass) [self drawGlassPath:shape rect:bar color:col simple:count > 16];
             else { [col setFill]; [shape fill]; }
         }
     }
@@ -867,15 +937,17 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 
 
 // ---------------------------------------------------------------------------
-// Particle effects (v1.4.5, v1.4.6): a touch-transparent sibling
-// layer under the rhythm view, extended downward 1.8x the rhythm
-// height for falling styles and upward 3.4x so bubbles can rise
-// 3-4x the rhythm height (rhythmTop = upward extension). Same displayLink frame (controller calls
-// setNeedsDisplay in tick:), pooled particles capped at 160, no
-// extra timers. 7 styles: 0 stardust falling, 1 snow swaying,
-// 2 sparks bursting, 3 bubbles rising, 4 meteors streaking,
-// 5 hearts falling, 6 music notes falling. Density/size/speed
-// sliders apply to all; color follows the rhythm color.
+// Particle effects (v1.4.5-v1.4.7): a touch-transparent sibling
+// layer under the rhythm view, extended upward 3.4x the rhythm
+// height (rhythmTop = upward extension) so every style can rise
+// 2-3x the rhythm height (bubbles 3-4x), downward 1.8x spare.
+// Same displayLink frame (controller calls setNeedsDisplay in
+// tick:), pooled particles capped at 100, no extra timers.
+// 7 styles, all triggered upward from the rhythm tops:
+// 0 stardust rising, 1 snow floating up, 2 sparks spraying up,
+// 3 bubbles rising, 4 meteors streaking up, 5 hearts floating
+// up, 6 music notes floating up. Density/size/speed sliders
+// apply to all; color follows the rhythm color.
 // ---------------------------------------------------------------------------
 
 @interface RHParticleView : UIView
@@ -900,15 +972,27 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic) CGFloat rhythmHeight;    // rhythm height within the layer
 @property (nonatomic) CGFloat rhythmTop;       // y of rhythm top within the layer
 - (void)clearParticles;
+- (BOOL)hasParticles;
 @end
 
 static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
 
+// v1.4.7 perf: particles are plain C structs in a fixed array —
+// no NSDictionary/NSNumber boxing per particle per frame.
+typedef struct {
+    double x, y, vx, vy, age, life, size, frac, bright, phase, rot, vr;
+} RHParticle;
+#define RH_MAX_PARTICLES 100
+
 @implementation RHParticleView {
-    NSMutableArray<NSMutableDictionary *> *_pool;
+    RHParticle _pool[RH_MAX_PARTICLES];
+    NSInteger _poolCount;
     CFTimeInterval _lastTime;
     double _spawnAcc;
     NSInteger _lastStyle;
+    NSArray<UIColor *> *_palette;
+    UIColor *_palPrimary, *_palSecondary;
+    NSInteger _palStamp;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -923,12 +1007,12 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
         _particlesDensity = 50;
         _particlesSize = 100;
         _particlesSpeed = 100;
-        _pool = [NSMutableArray array];
         _lastStyle = -1;
     }
     return self;
 }
-- (void)clearParticles { [_pool removeAllObjects]; _spawnAcc = 0; }
+- (void)clearParticles { _poolCount = 0; _spawnAcc = 0; }
+- (BOOL)hasParticles { return _poolCount > 0; }
 - (double)levelAt:(NSInteger)i count:(NSInteger)count {
     NSInteger idx = i;
     if (self.mirror && count > 1) {
@@ -940,6 +1024,22 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
     return self.levels.count ? self.levels[idx].doubleValue : 0;
 }
 - (UIColor *)colorAtFrac:(double)frac {
+    NSInteger stamp = (self.rainbow ? 1 : 0) | (self.gradient ? 2 : 0) |
+        (self.adaptiveColor ? 4 : 0) |
+        ((NSInteger)llround(RHClamp(self.bgLuminance, -1, 1) * 50) << 3) |
+        ((NSInteger)llround(self.huePhase * 90) << 10);
+    if (!_palette || stamp != _palStamp ||
+        _palPrimary != self.primaryColor || _palSecondary != self.secondaryColor) {
+        _palStamp = stamp;
+        _palPrimary = self.primaryColor;
+        _palSecondary = self.secondaryColor;
+        NSMutableArray<UIColor *> *pal = [NSMutableArray arrayWithCapacity:17];
+        for (int i = 0; i <= 16; i++) [pal addObject:[self computeColorAtFrac:i / 16.0]];
+        _palette = pal;
+    }
+    return _palette[(NSInteger)llround(RHClamp(frac, 0, 1) * 16)];
+}
+- (UIColor *)computeColorAtFrac:(double)frac {
     UIColor *base;
     if (self.rainbow) {
         double hue = frac + self.huePhase;
@@ -1004,60 +1104,66 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
     top.y += self.rhythmTop;
     double speedK = RHClamp(self.particlesSpeed, 50, 200) / 100.0;
     double sizeK = RHClamp(self.particlesSize, 50, 200) / 100.0;
-    double x = top.x, y = top.y, vx = (RHRand() - 0.5) * 16, vy = 10 + RHRand() * 25;
+    double x = top.x, y = top.y, vx = (RHRand() - 0.5) * 16, vy = -(30 + RHRand() * 30);
     double size = (1.6 + RHRand() * 2.2 + bestLevel * 1.6) * sizeK;
-    double life = (1.9 + RHRand() * 1.3) / speedK;
+    double life = (2.2 + RHRand() * 1.4) / speedK;
+    // v1.4.7: every style except bubbles triggers upward. Rise
+    // target 2-3x the rhythm height, capped by the upward room
+    // above the spawn point; vy back-solved from rise/life/gravity
+    // (gravity values mirror drawRect). speedK scales vy+gravity
+    // and divides life, so the rise distance is speed-invariant.
+    double rise = MIN(MAX(190.0, (2.0 + RHRand() * 0.9) * (double)h),
+                      MAX(60.0, y - 18.0));
     switch (self.particlesStyle) {
-        case 1: // snow: slow sway fall, bigger flakes
-            vy = (16 + RHRand() * 22) * speedK;
+        case 1: // snow: floats up, slow sway, bigger flakes
+            life = (3.4 + RHRand() * 1.8) / speedK;
+            vy = -(rise / life) + 4.0 * speedK * life; // gravity -8
             size = (2.2 + RHRand() * 3.0) * sizeK;
-            life = (3.0 + RHRand() * 1.8) / speedK;
             break;
-        case 2: // sparks: burst outward/up, fast gravity, short life
-            vx = (RHRand() - 0.5) * 190;
-            vy = -(20 + RHRand() * 80);
+        case 2: // sparks: spray upward, decelerate, no plummet
+            vx = (RHRand() - 0.5) * 210;
+            vy = -(240 + RHRand() * 180) * speedK;
             size = (1.2 + RHRand() * 1.6) * sizeK;
-            life = (0.55 + RHRand() * 0.6) / speedK;
+            life = (0.65 + RHRand() * 0.55) / speedK;
             break;
-        case 3: { // bubbles: rise from rhythm bottom, 3-4x rhythm height
+        case 3: { // bubbles: rise from rhythm bottom, 3-4x rhythm height (unchanged)
             y = self.rhythmTop + h - RHRand() * 6;
-            double rise = MAX(320.0, 3.6 * (double)h);
+            double bubbleRise = MAX(320.0, 3.6 * (double)h);
             life = (4.2 + RHRand() * 1.8) / speedK;
             // vy chosen so vy*life + gravity term ~= rise (gravity -6).
-            double v0 = (rise / speedK - 3.0 * life * life * speedK) / life;
+            double v0 = (bubbleRise / speedK - 3.0 * life * life * speedK) / life;
             vy = -MAX(26.0, v0) * speedK;
             size = (3.0 + RHRand() * 4.5) * sizeK;
             break;
         }
-        case 4: // meteors: diagonal streaks from above the rhythm
-            x = RHRand() * (w + 80);
-            y = self.rhythmTop - 6 - RHRand() * 20;
-            vx = -(130 + RHRand() * 110) * speedK;
-            vy = (170 + RHRand() * 110) * speedK;
+        case 4: // meteors: diagonal streaks upward from the rhythm top
+            vx = (RHRand() < 0.5 ? -1 : 1) * (110 + RHRand() * 110) * speedK;
+            vy = -(200 + RHRand() * 120) * speedK;
             size = (1.8 + RHRand() * 1.8) * sizeK;
             life = (0.8 + RHRand() * 0.5) / speedK;
             break;
-        case 5: // hearts: gentle rotating fall
-            vy = (22 + RHRand() * 26) * speedK;
+        case 5: // hearts: gentle rotating float up
+            life = (3.0 + RHRand() * 1.6) / speedK;
+            vy = -(rise / life) + 6.0 * speedK * life; // gravity -12
             size = (4.5 + RHRand() * 4.0) * sizeK;
-            life = (2.6 + RHRand() * 1.4) / speedK;
             break;
-        case 6: // notes: gentle rotating fall
-            vy = (20 + RHRand() * 24) * speedK;
+        case 6: // notes: gentle rotating float up
+            life = (3.0 + RHRand() * 1.6) / speedK;
+            vy = -(rise / life) + 6.0 * speedK * life; // gravity -12
             size = (7.0 + RHRand() * 6.0) * sizeK;
-            life = (2.6 + RHRand() * 1.4) / speedK;
             break;
-        default: // stardust
-            vy = (10 + RHRand() * 25) * speedK;
+        default: // stardust rising
+            vy = -(rise / life) + 9.0 * speedK * life; // gravity -18
             break;
     }
-    [_pool addObject:[@{
-        @"x": @(x), @"y": @(y), @"vx": @(vx), @"vy": @(vy),
-        @"age": @0, @"life": @(life), @"size": @(size), @"frac": @(frac),
-        @"bright": @(0.55 + 0.45 * MAX(bestLevel, energy)),
-        @"phase": @(RHRand() * 6.283), @"rot": @((RHRand() - 0.5) * 0.8),
-        @"vr": @((RHRand() - 0.5) * 2.4),
-    } mutableCopy]];
+    if (_poolCount >= RH_MAX_PARTICLES) return;
+    RHParticle *pt = &_pool[_poolCount++];
+    pt->x = x; pt->y = y; pt->vx = vx; pt->vy = vy;
+    pt->age = 0; pt->life = life; pt->size = size; pt->frac = frac;
+    pt->bright = 0.55 + 0.45 * MAX(bestLevel, energy);
+    pt->phase = RHRand() * 6.283;
+    pt->rot = (RHRand() - 0.5) * 0.8;
+    pt->vr = (RHRand() - 0.5) * 2.4;
 }
 - (void)drawRect:(CGRect)rect {
     if (!self.particlesEnabled) { [self clearParticles]; return; }
@@ -1078,50 +1184,48 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
         for (NSNumber *n in self.levels) { peak = MAX(peak, n.doubleValue); sum += n.doubleValue; }
         double energy = RHClamp(0.6 * peak + 0.4 * sum / self.levels.count, 0, 1);
         double rate = self.constantRate
-            ? (self.particlesDensity / 100.0) * 32
-            : (self.particlesDensity / 100.0) * (14 + energy * 76);
+            ? (self.particlesDensity / 100.0) * 26
+            : (self.particlesDensity / 100.0) * (12 + energy * 58);
         if (self.particlesStyle == 4) rate *= 0.45; // meteors stay sparse
         if (self.particlesStyle == 5 || self.particlesStyle == 6) rate *= 0.6;
         _spawnAcc += dt * rate;
         while (_spawnAcc >= 1.0) {
             _spawnAcc -= 1.0;
-            if (_pool.count < 160) [self spawnOneWidth:w height:h energy:energy];
+            if (_poolCount < RH_MAX_PARTICLES) [self spawnOneWidth:w height:h energy:energy];
         }
     }
-    if (!_pool.count) return;
+    if (!_poolCount) return;
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     double gravity = 0, sway = 0;
     switch (self.particlesStyle) {
-        case 1: gravity = 14; sway = 26; break;    // snow drifts
-        case 2: gravity = 430; sway = 0; break;    // sparks plummet
+        case 1: gravity = -8; sway = 30; break;    // snow floats up
+        case 2: gravity = 300; sway = 0; break;    // sparks decelerate, stay up
         case 3: gravity = -6; sway = 22; break;   // bubbles accelerate up, long rise
-        case 4: gravity = 60; sway = 0; break;     // meteors mostly ballistic
-        case 5: case 6: gravity = 26; sway = 20; break;
-        default: gravity = 190; sway = 9; break;   // stardust
+        case 4: gravity = 40; sway = 0; break;     // meteors mostly ballistic up
+        case 5: case 6: gravity = -12; sway = 20; break; // hearts/notes float up
+        default: gravity = -18; sway = 9; break;   // stardust rising
     }
-    NSMutableArray *dead = [NSMutableArray array];
-    for (NSMutableDictionary *pt in _pool) {
-        double age = [pt[@"age"] doubleValue] + dt;
-        double life = [pt[@"life"] doubleValue];
-        double vx = [pt[@"vx"] doubleValue];
-        double vy = [pt[@"vy"] doubleValue] + gravity * speedK * dt;
-        if (self.particlesStyle == 1) vy = MIN(vy, 52 * speedK); // snow terminal
-        double x = [pt[@"x"] doubleValue] + vx * dt +
-                   sin(age * 2.6 + [pt[@"phase"] doubleValue]) * sway * dt;
-        double y = [pt[@"y"] doubleValue] + vy * dt;
-        double rot = [pt[@"rot"] doubleValue] + [pt[@"vr"] doubleValue] * dt;
-        pt[@"age"] = @(age); pt[@"x"] = @(x); pt[@"y"] = @(y);
-        pt[@"vy"] = @(vy); pt[@"rot"] = @(rot);
+    for (NSInteger pi = _poolCount - 1; pi >= 0; pi--) {
+        RHParticle *pt = &_pool[pi];
+        double age = pt->age + dt;
+        double life = pt->life;
+        double vx = pt->vx;
+        double vy = pt->vy + gravity * speedK * dt;
+        if (self.particlesStyle == 1) vy = MAX(vy, -64 * speedK); // snow upward terminal
+        double x = pt->x + vx * dt + sin(age * 2.6 + pt->phase) * sway * dt;
+        double y = pt->y + vy * dt;
+        double rot = pt->rot + pt->vr * dt;
+        pt->age = age; pt->x = x; pt->y = y; pt->vy = vy; pt->rot = rot;
         if (age >= life || y > rect.size.height + 14 || y < -30 ||
             x < -90 || x > w + 90) {
-            [dead addObject:pt];
+            _pool[pi] = _pool[--_poolCount]; // swap-remove
             continue;
         }
         double fade = sin(M_PI * RHClamp(age / life, 0, 1));
-        double alpha = fade * [pt[@"bright"] doubleValue];
+        double alpha = fade * pt->bright;
         if (alpha <= 0.01) continue;
-        double size = [pt[@"size"] doubleValue];
-        UIColor *col = [self colorAtFrac:[pt[@"frac"] doubleValue]];
+        double size = pt->size;
+        UIColor *col = [self colorAtFrac:pt->frac];
         if (self.particlesStyle == 1) // snow: white with a hint of rhythm color
             col = [UIColor colorWithWhite:1 alpha:1];
         if (self.particlesStyle == 5) { // hearts: pink unless a color is set
@@ -1155,44 +1259,65 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
             CGContextFillEllipseInRect(ctx, CGRectMake(x - r * 0.55, y - r * 0.62,
                                                        r * 0.36, r * 0.36));
         } else if (self.particlesStyle == 5) {
-            // Heart path, rotated.
+            // Heart: cached unit path, scaled via CTM.
+            static UIBezierPath *heartUnit;
+            static dispatch_once_t heartOnce;
+            dispatch_once(&heartOnce, ^{
+                heartUnit = [UIBezierPath bezierPath];
+                [heartUnit moveToPoint:CGPointMake(0, 3.2)];
+                [heartUnit addCurveToPoint:CGPointMake(-5.2, -1.4)
+                             controlPoint1:CGPointMake(-2.6, 0.6)
+                             controlPoint2:CGPointMake(-5.2, 0.4)];
+                [heartUnit addCurveToPoint:CGPointMake(0, -3.4)
+                             controlPoint1:CGPointMake(-5.2, -4.2)
+                             controlPoint2:CGPointMake(-1.8, -4.6)];
+                [heartUnit addCurveToPoint:CGPointMake(5.2, -1.4)
+                             controlPoint1:CGPointMake(1.8, -4.6)
+                             controlPoint2:CGPointMake(5.2, -4.2)];
+                [heartUnit addCurveToPoint:CGPointMake(0, 3.2)
+                             controlPoint1:CGPointMake(5.2, 0.4)
+                             controlPoint2:CGPointMake(2.6, 0.6)];
+                [heartUnit closePath];
+            });
             CGContextTranslateCTM(ctx, x, y);
             CGContextRotateCTM(ctx, rot);
             double s = size / 10.0;
-            UIBezierPath *heart = [UIBezierPath bezierPath];
-            [heart moveToPoint:CGPointMake(0, 3.2 * s)];
-            [heart addCurveToPoint:CGPointMake(-5.2 * s, -1.4 * s)
-                     controlPoint1:CGPointMake(-2.6 * s, 0.6 * s)
-                     controlPoint2:CGPointMake(-5.2 * s, 0.4 * s)];
-            [heart addCurveToPoint:CGPointMake(0, -3.4 * s)
-                     controlPoint1:CGPointMake(-5.2 * s, -4.2 * s)
-                     controlPoint2:CGPointMake(-1.8 * s, -4.6 * s)];
-            [heart addCurveToPoint:CGPointMake(5.2 * s, -1.4 * s)
-                     controlPoint1:CGPointMake(1.8 * s, -4.6 * s)
-                     controlPoint2:CGPointMake(5.2 * s, -4.2 * s)];
-            [heart addCurveToPoint:CGPointMake(0, 3.2 * s)
-                     controlPoint1:CGPointMake(5.2 * s, 0.4 * s)
-                     controlPoint2:CGPointMake(2.6 * s, 0.6 * s)];
-            [heart closePath];
+            CGContextScaleCTM(ctx, s, s);
             [[col colorWithAlphaComponent:alpha] setFill];
-            [heart fill];
+            [heartUnit fill];
             if (self.glass) {
                 [[UIColor colorWithWhite:1 alpha:alpha * 0.55] setFill];
-                CGContextFillEllipseInRect(ctx, CGRectMake(-2.6 * s, -3.4 * s,
-                                                           2.0 * s, 1.4 * s));
+                CGContextFillEllipseInRect(ctx, CGRectMake(-2.6, -3.4, 2.0, 1.4));
             }
         } else if (self.particlesStyle == 6) {
-            // Music note glyph, rotated.
+            // Music note: cached shape path (head+stem+flag),
+            // no per-frame text layout.
+            static UIBezierPath *noteUnit;
+            static dispatch_once_t noteOnce;
+            dispatch_once(&noteOnce, ^{
+                noteUnit = [UIBezierPath bezierPath];
+                [noteUnit appendPath:[UIBezierPath bezierPathWithOvalInRect:
+                    CGRectMake(-4.6, 1.2, 6.4, 4.8)]];
+                [noteUnit appendPath:[UIBezierPath bezierPathWithRect:
+                    CGRectMake(0.9, -6.4, 1.5, 8.6)]];
+                UIBezierPath *flag = [UIBezierPath bezierPath];
+                [flag moveToPoint:CGPointMake(0.9, -6.4)];
+                [flag addQuadCurveToPoint:CGPointMake(5.4, -3.2)
+                             controlPoint:CGPointMake(4.4, -6.2)];
+                [flag addQuadCurveToPoint:CGPointMake(2.4, -1.6)
+                             controlPoint:CGPointMake(4.2, -3.4)];
+                [flag addLineToPoint:CGPointMake(2.4, -4.6)];
+                [flag addQuadCurveToPoint:CGPointMake(0.9, -5.2)
+                             controlPoint:CGPointMake(1.8, -5.0)];
+                [flag closePath];
+                [noteUnit appendPath:flag];
+            });
             CGContextTranslateCTM(ctx, x, y);
             CGContextRotateCTM(ctx, rot);
-            NSString *glyph = @"♪";
-            NSDictionary *attrs = @{
-                NSFontAttributeName: [UIFont systemFontOfSize:size * 1.7],
-                NSForegroundColorAttributeName: [col colorWithAlphaComponent:alpha],
-            };
-            CGSize gs = [glyph sizeWithAttributes:attrs];
-            [glyph drawAtPoint:CGPointMake(-gs.width / 2, -gs.height / 2)
-                withAttributes:attrs];
+            double ns = size / 7.0;
+            CGContextScaleCTM(ctx, ns, ns);
+            [[col colorWithAlphaComponent:alpha] setFill];
+            [noteUnit fill];
         } else {
             // Stardust / snow: glow halo + core (+ glass highlight).
             double r = size / 2;
@@ -1209,7 +1334,6 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
         }
         CGContextRestoreGState(ctx);
     }
-    [_pool removeObjectsInArray:dead];
 }
 @end
 
@@ -1372,6 +1496,10 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     NSInteger _islandSide;      // sticky side while avoiding: -1 left, +1 right, 0 none
     BOOL _dragging;
     CFTimeInterval _lastIslandCheck;
+    UIColor *_cachedPrimary, *_cachedSecondary; // v1.4.7 perf
+    NSString *_cachedColorName;
+    double _cachedRGB[6];
+    UIColor *_cachedArtwork;
 }
 + (instancetype)shared {
     static RHController *c;
@@ -2148,7 +2276,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                       fabs(frame.size.width - _bgSampleFrame.size.width) > 8 ||
                       fabs(frame.size.height - _bgSampleFrame.size.height) > 8;
     if (_bgLuminance >= 0 && !frameMoved &&
-        state == (RHDisplayState)_bgSampleState && now - _bgSampleTime < 3.0) {
+        state == (RHDisplayState)_bgSampleState && now - _bgSampleTime < 8.0) {
         return _bgLuminance;
     }
     _bgSampleTime = now;
@@ -2533,6 +2661,11 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _particleView.hidden = !particleShow;
     _window.hidden = !(rhythmShow || particleShow);
     _link.paused = !(rhythmShow || particleShow);
+    // v1.4.7 perf: 60 fps only while music plays; resident/paused
+    // ambient animation runs at 30 fps (half the draw cost).
+    NSInteger fps = _provider.playing ? 60 : 30;
+    if (_link.preferredFramesPerSecond != fps)
+        _link.preferredFramesPerSecond = fps;
     [self updateRealAudioPlayback];
 }
 
@@ -2545,12 +2678,19 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)tick:(CADisplayLink *)link {
     RHPrefs *p = RHPrefs.shared;
+    // v1.4.7 perf: frame rate follows playback (60 playing,
+    // 30 resident/paused); hidden state pauses the link entirely
+    // in updateVisibility.
+    NSInteger fps = _provider.playing ? 60 : 30;
+    if (link.preferredFramesPerSecond != fps)
+        link.preferredFramesPerSecond = fps;
     // Simulation keeps animating underneath the real-audio view, so
     // a blank real view can never freeze the overlay.
     _view.levels = [_provider levelsForCount:p.bars time:link.timestamp
                                  sensitivity:p.sensitivity];
     if (!_provider.playing && (p.showWhenPaused || p.particlesAlways)) {
-        NSMutableArray *wave = [NSMutableArray array];
+        // Reuse the provider's array shape: overwrite in place.
+        NSMutableArray *wave = [NSMutableArray arrayWithCapacity:p.bars];
         for (NSInteger i = 0; i < p.bars; i++) {
             double v = 0.10 + 0.06 * sin(link.timestamp * 2.0 + i * 0.55);
             [wave addObject:@(v)];
@@ -2558,17 +2698,37 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         _view.levels = wave;
     }
     _view.huePhase = fmod(link.timestamp * 0.05, 1.0);
-    _view.primaryColor = [self resolvedColor];
-    _view.secondaryColor = [UIColor colorWithRed:p.color2R / 255.0 green:p.color2G / 255.0
+    // Colors cached: rebuilt only when the color setting or the
+    // artwork color actually changes (stable pointers also keep
+    // the views' palette caches valid).
+    if (!_cachedPrimary || ![p.color isEqualToString:_cachedColorName] ||
+        _cachedArtwork != _artworkColor ||
+        _cachedRGB[0] != p.colorR || _cachedRGB[1] != p.colorG ||
+        _cachedRGB[2] != p.colorB || _cachedRGB[3] != p.color2R ||
+        _cachedRGB[4] != p.color2G || _cachedRGB[5] != p.color2B) {
+        _cachedColorName = p.color;
+        _cachedRGB[0] = p.colorR; _cachedRGB[1] = p.colorG;
+        _cachedRGB[2] = p.colorB; _cachedRGB[3] = p.color2R;
+        _cachedRGB[4] = p.color2G; _cachedRGB[5] = p.color2B;
+        _cachedArtwork = _artworkColor;
+        _cachedPrimary = [self resolvedColor];
+        _cachedSecondary = [UIColor colorWithRed:p.color2R / 255.0
+                                           green:p.color2G / 255.0
                                             blue:p.color2B / 255.0 alpha:1];
-    [_view setNeedsDisplay];
+        _view.primaryColor = _cachedPrimary;
+        _view.secondaryColor = _cachedSecondary;
+        _particleView.primaryColor = _cachedPrimary;
+        _particleView.secondaryColor = _cachedSecondary;
+    }
+    if (!_view.hidden) [_view setNeedsDisplay];
     _particleView.levels = _view.levels;
     _particleView.huePhase = _view.huePhase;
-    _particleView.primaryColor = _view.primaryColor;
-    _particleView.secondaryColor = _view.secondaryColor;
     _particleView.playing = _provider.playing || p.particlesAlways;
     _particleView.constantRate = !_provider.playing && p.particlesAlways;
-    [_particleView setNeedsDisplay];
+    // Only redraw the particle layer when it can show something.
+    if (!_particleView.hidden &&
+        (_particleView.playing || [_particleView hasParticles]))
+        [_particleView setNeedsDisplay];
     if (link.timestamp - _lastIslandCheck > 0.06) {
         _lastIslandCheck = link.timestamp;
         [self updateIslandAvoidanceAnimated:YES];
