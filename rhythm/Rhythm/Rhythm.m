@@ -1,7 +1,7 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
-// v1.4.2: Duo ring feature parity pass (own implementation):
+// v1.4.3: Duo ring feature parity pass (own implementation):
 // percentage position/flow, capsule text time/date/lunar, per-element
 // colors/transparency/outline, VPN indicator, SIM selection, network
 // icon geometry, hide-by-screen, return/reveal animations, island
