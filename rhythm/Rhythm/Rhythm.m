@@ -1,6 +1,9 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.3.5: grey columns were the Mitsuha real view (8 wide static
+// bars shown while paused / without audio data); it now shows only
+// while playing with confirmed motion, simulation carries the rest.
 // v1.3.4: status-bar battery ring feature removed entirely; native
 // signal / Wi-Fi / battery / network items are back to stock.
 // v1.3.3: capsule style background track removed (grey column
@@ -775,6 +778,10 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     UIView *_mshfView;     // its real-audio view, embedded when active
     BOOL _mshfProbed;
     BOOL _mshfStarted;
+    NSUInteger _mshfHash;          // layer-geometry hash (motion check)
+    CFTimeInterval _mshfStaticSince;
+    CFTimeInterval _mshfStartTime;
+    BOOL _mshfMotionConfirmed;
     NSString *_realStatus;
     CADisplayLink *_link;
     RHLevelProvider *_provider;
@@ -1323,20 +1330,83 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 }
 // The Mitsuha view only animates between start/stop; drive it from
 // playback + overlay visibility, exactly once per transition.
+//
+// v1.3.5: the grey columns the user kept seeing are this view. Its
+// bars style defaults to 8 wide points, and the view used to stay
+// visible whenever the real-audio switch was on — paused or with no
+// audio data feeding it, that is a row of static grey columns over
+// the (colored, moving) simulation. The simulation drawRect has no
+// background track in any style. So the real view is now shown only
+// while actually playing AND its layer geometry is changing (motion
+// confirmed by hashing sublayer frames/paths — no rendering, the
+// view itself is never touched). A short grace period after start
+// lets it begin updating; if it stays static (service not feeding
+// data on this device) it hides and the simulation carries the
+// overlay alone, exactly the look the user approved. It keeps
+// running while hidden and reappears if motion resumes.
+- (NSUInteger)mshfLayerHash:(CALayer *)layer depth:(NSInteger)depth {
+    if (!layer || depth > 4) return 0;
+    CALayer *p = layer.presentationLayer ?: layer;
+    NSUInteger h = NSStringFromCGRect(p.frame).hash;
+    h = h * 31 + NSStringFromCGRect(p.bounds).hash;
+    h = h * 31 + (NSUInteger)(p.opacity * 1000);
+    if ([p isKindOfClass:[CAShapeLayer class]]) {
+        CGPathRef path = ((CAShapeLayer *)p).path;
+        if (path) h = h * 31 + NSStringFromCGRect(CGPathGetBoundingBox(path)).hash;
+    }
+    for (CALayer *sub in layer.sublayers) {
+        h = h * 31 + [self mshfLayerHash:sub depth:depth + 1];
+    }
+    return h;
+}
+- (void)checkRealAudioMotion {
+    if (!_mshfView || !_mshfStarted) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    NSUInteger hash = 0;
+    @try { hash = [self mshfLayerHash:_mshfView.layer depth:0]; }
+    @catch (__unused NSException *e) { return; }
+    if (hash != _mshfHash) {
+        _mshfHash = hash;
+        _mshfStaticSince = now;
+        if (!_mshfMotionConfirmed) {
+            _mshfMotionConfirmed = YES;
+            [self writeRealStatus:@"已接通：真实音频律动显示中"];
+        }
+    } else if (now - _mshfStaticSince > 2.5 && now - _mshfStartTime > 3.0) {
+        _mshfMotionConfirmed = NO;
+        [self writeRealStatus:@"已接通但无音频数据（模拟中）：真实视图静止已隐藏"];
+    }
+    [self refreshRealAudioVisibility];
+}
+- (void)refreshRealAudioVisibility {
+    if (!_mshfView) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    BOOL grace = _mshfStarted && (now - _mshfStartTime < 3.0);
+    _mshfView.hidden = !(_mshfStarted && (_mshfMotionConfirmed || grace));
+    _mshfView.alpha = 1.0;
+}
 - (void)updateRealAudioPlayback {
     if (!_mshfView) return;
-    BOOL want = [self realAudioActive] && !_window.hidden &&
-                (_provider.playing || RHPrefs.shared.showWhenPaused);
-    _mshfView.hidden = ![self realAudioActive];
-    _mshfView.alpha = 1.0;
-    if (want == _mshfStarted) return;
-    _mshfStarted = want;
-    @try {
-        SEL sel = NSSelectorFromString(want ? @"start" : @"stop");
-        if ([_mshfView respondsToSelector:sel]) {
-            ((void (*)(id, SEL))objc_msgSend)(_mshfView, sel);
+    // Real view only while actually playing; paused (showWhenPaused)
+    // shows the simulation wave alone, no static grey bars.
+    BOOL want = [self realAudioActive] && !_window.hidden && _provider.playing;
+    if (want != _mshfStarted) {
+        _mshfStarted = want;
+        if (want) {
+            _mshfStartTime = CACurrentMediaTime();
+            _mshfStaticSince = _mshfStartTime;
+            _mshfHash = 0;
+        } else {
+            _mshfMotionConfirmed = NO;
         }
-    } @catch (__unused NSException *e) {}
+        @try {
+            SEL sel = NSSelectorFromString(want ? @"start" : @"stop");
+            if ([_mshfView respondsToSelector:sel]) {
+                ((void (*)(id, SEL))objc_msgSend)(_mshfView, sel);
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    [self refreshRealAudioVisibility];
 }
 
 
@@ -1456,19 +1526,12 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.adaptiveColor = p.adaptiveColor;
     _view.bgLuminance = lum;
     if (_mshfView) {
-        // Real-audio view: contrasting halo via layer shadow; its own
-        // rendering/colors are left alone.
+        // v1.3.5: no layer shadow on the real view — a black/white
+        // halo around its wide bars read as grey columns.
         CALayer *layer = _mshfView.layer;
-        if (p.adaptiveColor) {
-            layer.shadowColor = RHOutlineColor(lum).CGColor;
-            layer.shadowOpacity = 1.0;
-            layer.shadowRadius = 3.0;
-            layer.shadowOffset = CGSizeZero;
-            layer.masksToBounds = NO;
-        } else {
-            layer.shadowOpacity = 0;
-            layer.shadowRadius = 0;
-        }
+        layer.shadowOpacity = 0;
+        layer.shadowRadius = 0;
+        layer.masksToBounds = NO;
     }
     [_view setNeedsDisplay];
 }
@@ -1497,7 +1560,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         _mshfView.alpha = 1.0;
         _mshfView.frame = _view.bounds;
         _mshfView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        _mshfView.hidden = ![self realAudioActive];
+        [self refreshRealAudioVisibility];
     }
     // Always directly draggable on the home screen (no settings toggle
     // needed); RHWindow hitTest passes all other touches through.
@@ -1557,6 +1620,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         lastCheck = link.timestamp;
         [self updateVisibility];
         [self updateRealAudioPlayback];
+        [self checkRealAudioMotion];
     }
 }
 
