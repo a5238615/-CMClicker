@@ -82,7 +82,7 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"realAudio", @"adaptiveColor", @"islandAvoid",
         @"glass", @"glassIntensity",
         @"particles", @"particlesStyle", @"particlesDensity",
-        @"particlesSize", @"particlesSpeed",
+        @"particlesSize", @"particlesSpeed", @"particlesAlways",
     ];
 }
 
@@ -227,6 +227,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow sliderRow:@"粒子密度 %" key:@"particlesDensity" min:0 max:100 default:50 integer:NO],
             [RHRow sliderRow:@"粒子大小 %" key:@"particlesSize" min:50 max:200 default:100 integer:NO],
             [RHRow sliderRow:@"下落速度 %" key:@"particlesSpeed" min:50 max:200 default:100 integer:NO],
+            [RHRow switchRow:@"特效常驻（无音乐也显示）" key:@"particlesAlways" default:NO],
             [RHRow switchRow:@"真实音频（需 Mitsuha 6 服务）" key:@"realAudio" default:YES],
             [RHRow statusRow:@"真实音频状态" key:@"realAudioStatus"],
             [RHRow sliderRow:@"不透明度 %" key:@"opacity" min:10 max:100 default:90 integer:NO],
@@ -238,7 +239,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.4.5 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.4.6 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],

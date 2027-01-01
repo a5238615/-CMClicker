@@ -547,6 +547,20 @@
 			<true/>
 		</dict>
 		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>particlesAlways</string>
+			<key>label</key>
+			<string>特效常驻（无音乐也显示）</string>
+		</dict>
+		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
@@ -692,7 +706,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.4.5 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
+			<string>Rhythm 1.4.6 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
 			<key>label</key>
 			<string></string>
 		</dict>

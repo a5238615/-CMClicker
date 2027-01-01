@@ -1,4 +1,7 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
+// v1.4.6: bubbles rise 3-4x the rhythm height (particle layer
+// extended upward); particlesAlways keeps effects resident even
+// with no music / rhythm hidden (display scope still applies).
 // v1.4.5: particle effects falling from the rhythm tops, 7 styles
 // (stardust / snow / sparks / bubbles / meteors / hearts / notes),
 // switch + style + density/size/speed sliders in the effects section.
@@ -89,6 +92,7 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) double particlesDensity; // 0-100
 @property (nonatomic) double particlesSize;    // 50-200 %
 @property (nonatomic) double particlesSpeed;   // 50-200 %
+@property (nonatomic) BOOL particlesAlways; // effects resident without music (default off)
 + (instancetype)shared;
 - (void)reload;
 - (void)writePosX:(double)x posY:(double)y;
@@ -149,6 +153,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     _particlesDensity = RHClamp(RHDoublePref(@"particlesDensity", 50), 0, 100);
     _particlesSize  = RHClamp(RHDoublePref(@"particlesSize", 100), 50, 200);
     _particlesSpeed = RHClamp(RHDoublePref(@"particlesSpeed", 100), 50, 200);
+    _particlesAlways = RHBoolPref(@"particlesAlways", NO);
 }
 - (void)writePosX:(double)x posY:(double)y {
     _posX = RHClamp(x, 0, 100);
@@ -862,10 +867,11 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 
 
 // ---------------------------------------------------------------------------
-// Particle effects (v1.4.5): a touch-transparent sibling layer under
-// the rhythm view, extended downward so particles can fall 1-2x the
-// rhythm height. Same displayLink frame (controller calls
-// setNeedsDisplay in tick:), pooled particles capped at 120, no
+// Particle effects (v1.4.5, v1.4.6): a touch-transparent sibling
+// layer under the rhythm view, extended downward 1.8x the rhythm
+// height for falling styles and upward 3.4x so bubbles can rise
+// 3-4x the rhythm height (rhythmTop = upward extension). Same displayLink frame (controller calls
+// setNeedsDisplay in tick:), pooled particles capped at 160, no
 // extra timers. 7 styles: 0 stardust falling, 1 snow swaying,
 // 2 sparks bursting, 3 bubbles rising, 4 meteors streaking,
 // 5 hearts falling, 6 music notes falling. Density/size/speed
@@ -890,7 +896,9 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic) double particlesSize;    // 50-200
 @property (nonatomic) double particlesSpeed;   // 50-200
 @property (nonatomic) BOOL playing;
-@property (nonatomic) CGFloat rhythmHeight;    // top portion = rhythm itself
+@property (nonatomic) BOOL constantRate;       // resident mode, no music: moderate steady spawn
+@property (nonatomic) CGFloat rhythmHeight;    // rhythm height within the layer
+@property (nonatomic) CGFloat rhythmTop;       // y of rhythm top within the layer
 - (void)clearParticles;
 @end
 
@@ -993,16 +1001,17 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
     double frac = count > 1 ? (double)best / (double)(count - 1) : 0.5;
     if (self.style == 7) frac = fabs(frac - 0.5) * 2.0;
     CGPoint top = [self topPointForIndex:best count:count width:w height:h level:bestLevel];
+    top.y += self.rhythmTop;
     double speedK = RHClamp(self.particlesSpeed, 50, 200) / 100.0;
     double sizeK = RHClamp(self.particlesSize, 50, 200) / 100.0;
     double x = top.x, y = top.y, vx = (RHRand() - 0.5) * 16, vy = 10 + RHRand() * 25;
     double size = (1.6 + RHRand() * 2.2 + bestLevel * 1.6) * sizeK;
-    double life = (1.5 + RHRand() * 1.1) / speedK;
+    double life = (1.9 + RHRand() * 1.3) / speedK;
     switch (self.particlesStyle) {
         case 1: // snow: slow sway fall, bigger flakes
             vy = (16 + RHRand() * 22) * speedK;
             size = (2.2 + RHRand() * 3.0) * sizeK;
-            life = (2.4 + RHRand() * 1.6) / speedK;
+            life = (3.0 + RHRand() * 1.8) / speedK;
             break;
         case 2: // sparks: burst outward/up, fast gravity, short life
             vx = (RHRand() - 0.5) * 190;
@@ -1010,15 +1019,19 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
             size = (1.2 + RHRand() * 1.6) * sizeK;
             life = (0.55 + RHRand() * 0.6) / speedK;
             break;
-        case 3: // bubbles: rise from rhythm bottom, grow as they go
-            y = h - RHRand() * 6;
-            vy = -(26 + RHRand() * 34) * speedK;
+        case 3: { // bubbles: rise from rhythm bottom, 3-4x rhythm height
+            y = self.rhythmTop + h - RHRand() * 6;
+            double rise = MAX(320.0, 3.6 * (double)h);
+            life = (4.2 + RHRand() * 1.8) / speedK;
+            // vy chosen so vy*life + gravity term ~= rise (gravity -6).
+            double v0 = (rise / speedK - 3.0 * life * life * speedK) / life;
+            vy = -MAX(26.0, v0) * speedK;
             size = (3.0 + RHRand() * 4.5) * sizeK;
-            life = (1.8 + RHRand() * 1.2) / speedK;
             break;
+        }
         case 4: // meteors: diagonal streaks from above the rhythm
             x = RHRand() * (w + 80);
-            y = -6 - RHRand() * 20;
+            y = self.rhythmTop - 6 - RHRand() * 20;
             vx = -(130 + RHRand() * 110) * speedK;
             vy = (170 + RHRand() * 110) * speedK;
             size = (1.8 + RHRand() * 1.8) * sizeK;
@@ -1027,12 +1040,12 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
         case 5: // hearts: gentle rotating fall
             vy = (22 + RHRand() * 26) * speedK;
             size = (4.5 + RHRand() * 4.0) * sizeK;
-            life = (2.0 + RHRand() * 1.2) / speedK;
+            life = (2.6 + RHRand() * 1.4) / speedK;
             break;
         case 6: // notes: gentle rotating fall
             vy = (20 + RHRand() * 24) * speedK;
             size = (7.0 + RHRand() * 6.0) * sizeK;
-            life = (2.0 + RHRand() * 1.2) / speedK;
+            life = (2.6 + RHRand() * 1.4) / speedK;
             break;
         default: // stardust
             vy = (10 + RHRand() * 25) * speedK;
@@ -1058,18 +1071,21 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
     CGFloat w = rect.size.width;
     CGFloat h = self.rhythmHeight > 0 ? self.rhythmHeight : rect.size.height;
     double speedK = RHClamp(self.particlesSpeed, 50, 200) / 100.0;
-    // Spawn while playing; rate scales with density and energy.
+    // Spawn while playing (rate scales with density and energy), or
+    // at a moderate constant rate in resident mode without music.
     if (self.playing && self.levels.count) {
         double peak = 0, sum = 0;
         for (NSNumber *n in self.levels) { peak = MAX(peak, n.doubleValue); sum += n.doubleValue; }
         double energy = RHClamp(0.6 * peak + 0.4 * sum / self.levels.count, 0, 1);
-        double rate = (self.particlesDensity / 100.0) * (14 + energy * 76);
+        double rate = self.constantRate
+            ? (self.particlesDensity / 100.0) * 32
+            : (self.particlesDensity / 100.0) * (14 + energy * 76);
         if (self.particlesStyle == 4) rate *= 0.45; // meteors stay sparse
         if (self.particlesStyle == 5 || self.particlesStyle == 6) rate *= 0.6;
         _spawnAcc += dt * rate;
         while (_spawnAcc >= 1.0) {
             _spawnAcc -= 1.0;
-            if (_pool.count < 120) [self spawnOneWidth:w height:h energy:energy];
+            if (_pool.count < 160) [self spawnOneWidth:w height:h energy:energy];
         }
     }
     if (!_pool.count) return;
@@ -1078,7 +1094,7 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
     switch (self.particlesStyle) {
         case 1: gravity = 14; sway = 26; break;    // snow drifts
         case 2: gravity = 430; sway = 0; break;    // sparks plummet
-        case 3: gravity = -14; sway = 18; break;   // bubbles accelerate up
+        case 3: gravity = -6; sway = 22; break;   // bubbles accelerate up, long rise
         case 4: gravity = 60; sway = 0; break;     // meteors mostly ballistic
         case 5: case 6: gravity = 26; sway = 20; break;
         default: gravity = 190; sway = 9; break;   // stardust
@@ -1096,7 +1112,7 @@ static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
         double rot = [pt[@"rot"] doubleValue] + [pt[@"vr"] doubleValue] * dt;
         pt[@"age"] = @(age); pt[@"x"] = @(x); pt[@"y"] = @(y);
         pt[@"vy"] = @(vy); pt[@"rot"] = @(rot);
-        if (age >= life || y > rect.size.height + 14 || y < -h - 30 ||
+        if (age >= life || y > rect.size.height + 14 || y < -30 ||
             x < -90 || x > w + 90) {
             [dead addObject:pt];
             continue;
@@ -2429,15 +2445,18 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _bgSampleTime = 0; // background changed under the rhythm; resample
 }
 // Particle layer follows the rhythm frame, extended downward by
-// 1.4x the rhythm height for the fall zone (bubbles use the top
-// part). hitTest only ever claims _view, so the extension never
-// blocks home-screen touches.
+// 1.8x the rhythm height for the fall zone and upward by 3.4x so
+// bubbles can rise 3-4x the rhythm height. hitTest only ever
+// claims _view, so the extension never blocks home-screen touches.
 - (void)syncParticleFrame {
     if (!_particleView || !_view) return;
     CGRect f = _view.frame;
-    f.size.height += f.size.height * 1.4;
+    CGFloat up = MAX(f.size.height * 3.4, 340);
+    f.origin.y -= up;
+    f.size.height += up + f.size.height * 1.8;
     _particleView.frame = f;
     _particleView.rhythmHeight = _view.frame.size.height;
+    _particleView.rhythmTop = up;
 }
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
@@ -2502,10 +2521,18 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         case 2:  inScope = YES; break;                           // always
         default: inScope = (state != RHDisplayStateApp); break;  // home + lock
     }
-    BOOL shouldShow = p.enabled && inScope &&
+    BOOL rhythmShow = p.enabled && inScope &&
                       (_provider.playing || p.showWhenPaused);
-    _window.hidden = !shouldShow;
-    _link.paused = !shouldShow;
+    // Resident effects: particles keep spawning at the rhythm's
+    // position even with no music and the rhythm itself hidden;
+    // display scope still applies.
+    BOOL particleShow = p.enabled && p.particles && inScope &&
+                        (_provider.playing || p.showWhenPaused ||
+                         p.particlesAlways);
+    _view.hidden = !rhythmShow;
+    _particleView.hidden = !particleShow;
+    _window.hidden = !(rhythmShow || particleShow);
+    _link.paused = !(rhythmShow || particleShow);
     [self updateRealAudioPlayback];
 }
 
@@ -2522,7 +2549,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     // a blank real view can never freeze the overlay.
     _view.levels = [_provider levelsForCount:p.bars time:link.timestamp
                                  sensitivity:p.sensitivity];
-    if (!_provider.playing && p.showWhenPaused) {
+    if (!_provider.playing && (p.showWhenPaused || p.particlesAlways)) {
         NSMutableArray *wave = [NSMutableArray array];
         for (NSInteger i = 0; i < p.bars; i++) {
             double v = 0.10 + 0.06 * sin(link.timestamp * 2.0 + i * 0.55);
@@ -2539,7 +2566,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _particleView.huePhase = _view.huePhase;
     _particleView.primaryColor = _view.primaryColor;
     _particleView.secondaryColor = _view.secondaryColor;
-    _particleView.playing = _provider.playing;
+    _particleView.playing = _provider.playing || p.particlesAlways;
+    _particleView.constantRate = !_provider.playing && p.particlesAlways;
     [_particleView setNeedsDisplay];
     if (link.timestamp - _lastIslandCheck > 0.06) {
         _lastIslandCheck = link.timestamp;

@@ -1,7 +1,7 @@
 #!/bin/bash
-# Build Rhythm 1.4.5 — native RootHide deb (iphoneos-arm64e, no var/jb prefix).
+# Build Rhythm 1.4.6 — native RootHide deb (iphoneos-arm64e, no var/jb prefix).
 # Runs on a macOS GitHub Actions runner. Produces
-# Rhythm_1.4.5_iphoneos-arm64e.deb in the repository root.
+# Rhythm_1.4.6_iphoneos-arm64e.deb in the repository root.
 # No Homebrew / dpkg dependency: the .deb is assembled with python3 stdlib
 # (ar + tarfile), and signing uses a prebuilt ldid download with a
 # codesign ad-hoc fallback.
@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 SRC="$ROOT/rhythm"
-OUT="$ROOT/Rhythm_1.4.5_iphoneos-arm64e.deb"
+OUT="$ROOT/Rhythm_1.4.6_iphoneos-arm64e.deb"
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 echo "SDK: $SDK"
@@ -204,7 +204,7 @@ lipo -info "$PKG/Library/PreferenceBundles/RhythmPrefs.bundle/RhythmPrefs"
 cat > "$PKG/DEBIAN/control" <<'EOF'
 Package: com.suifeng.rhythm
 Name: Rhythm 律动
-Version: 1.4.5
+Version: 1.4.6
 Architecture: iphoneos-arm64e
 Description: 独立音乐律动插件：播放音乐时在屏幕上显示律动动画。设置 → Rhythm 律动，可调任意位置（百分比滑杆/主屏幕直接拖动，触摸穿透不挡操作）、大小（宽/高/条数）、颜色（跟随封面/彩虹渐变/预设/自定义RGB/渐变双色）、种类（条形/波浪/圆点/环形/线条/块状/胶囊），以及不透明度、灵敏度、镜像、暂停显示与显示范围。颜色自适应背景（默认开）：自动与背景拉开对比并加描边，避免同色看不见。真实音频：检测到 Mitsuha 6 音频服务（libmitsuha6/AudioSnapshotServer2，Chariz 源安装）时律动跟真实音乐走，未检测到自动用更真实的模拟频谱兜底。RootHide 原生包，无需转换。
 Maintainer: suifeng
