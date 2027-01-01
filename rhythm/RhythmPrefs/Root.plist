@@ -535,8 +535,10 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>对照 DuoIcon 功能自研实现，全部立即生效。</string>
 			<key>label</key>
-			<string>Duo 星环</string>
+			<string>Duo 星环 · Duo 星环</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
@@ -551,60 +553,6 @@
 			<string>duoRing</string>
 			<key>label</key>
 			<string>启用 Duo 星环</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.suifeng.rhythm/ReloadPrefs</string>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>default</key>
-			<integer>100</integer>
-			<key>defaults</key>
-			<string>com.suifeng.rhythm</string>
-			<key>key</key>
-			<string>duoSize</string>
-			<key>label</key>
-			<string>星环大小 %</string>
-			<key>max</key>
-			<integer>140</integer>
-			<key>min</key>
-			<integer>70</integer>
-			<key>showValue</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.suifeng.rhythm/ReloadPrefs</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.suifeng.rhythm</string>
-			<key>key</key>
-			<string>duoPercent</string>
-			<key>label</key>
-			<string>显示电量百分比</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.suifeng.rhythm/ReloadPrefs</string>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>default</key>
-			<integer>0</integer>
-			<key>defaults</key>
-			<string>com.suifeng.rhythm</string>
-			<key>key</key>
-			<string>duoOffsetX</string>
-			<key>label</key>
-			<string>横向位置微调</string>
-			<key>max</key>
-			<integer>30</integer>
-			<key>min</key>
-			<integer>-30</integer>
-			<key>showValue</key>
-			<true/>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
@@ -650,6 +598,46 @@
 			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>default</key>
+			<integer>100</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoSize</string>
+			<key>label</key>
+			<string>整体大小 %</string>
+			<key>max</key>
+			<integer>150</integer>
+			<key>min</key>
+			<integer>50</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoOffsetX</string>
+			<key>label</key>
+			<string>横向位置微调</string>
+			<key>max</key>
+			<integer>30</integer>
+			<key>min</key>
+			<integer>-30</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
 			<integer>0</integer>
 			<key>defaults</key>
 			<string>com.suifeng.rhythm</string>
@@ -661,6 +649,178 @@
 			<integer>30</integer>
 			<key>min</key>
 			<integer>-30</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Duo 星环 · 星环 Orbit 几何</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>100</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoOrbitScale</string>
+			<key>label</key>
+			<string>Orbit 整体缩放 %</string>
+			<key>max</key>
+			<integer>150</integer>
+			<key>min</key>
+			<integer>50</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoOrbitOffsetX</string>
+			<key>label</key>
+			<string>Orbit 横向偏移</string>
+			<key>max</key>
+			<integer>24</integer>
+			<key>min</key>
+			<integer>-24</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoOrbitOffsetY</string>
+			<key>label</key>
+			<string>Orbit 纵向偏移</string>
+			<key>max</key>
+			<integer>24</integer>
+			<key>min</key>
+			<integer>-24</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Duo 星环 · 胶囊 Capsule 几何</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>100</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCapsuleScale</string>
+			<key>label</key>
+			<string>胶囊整体缩放 %</string>
+			<key>max</key>
+			<integer>150</integer>
+			<key>min</key>
+			<integer>50</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCapsuleWidthAdj</string>
+			<key>label</key>
+			<string>胶囊宽度调整 pt</string>
+			<key>max</key>
+			<integer>200</integer>
+			<key>min</key>
+			<integer>-200</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCapsuleHeightAdj</string>
+			<key>label</key>
+			<string>胶囊高度调整 pt</string>
+			<key>max</key>
+			<integer>24</integer>
+			<key>min</key>
+			<integer>-24</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCapsuleOffsetX</string>
+			<key>label</key>
+			<string>胶囊横向偏移</string>
+			<key>max</key>
+			<integer>24</integer>
+			<key>min</key>
+			<integer>-24</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCapsuleOffsetY</string>
+			<key>label</key>
+			<string>胶囊纵向偏移</string>
+			<key>max</key>
+			<integer>24</integer>
+			<key>min</key>
+			<integer>-24</integer>
 			<key>showValue</key>
 			<true/>
 		</dict>
@@ -688,6 +848,502 @@
 			<key>PostNotification</key>
 			<string>com.suifeng.rhythm/ReloadPrefs</string>
 			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCapsuleHideOutline</string>
+			<key>label</key>
+			<string>隐藏胶囊电池描边</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCapsuleHideNetwork</string>
+			<key>label</key>
+			<string>隐藏胶囊网络图标</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Duo 星环 · 电池百分比与动画</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoPercent</string>
+			<key>label</key>
+			<string>显示电量百分比</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>1</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoPercentPos</string>
+			<key>label</key>
+			<string>Orbit 百分比位置</string>
+			<key>validTitles</key>
+			<array>
+				<string>左侧</string>
+				<string>顶部</string>
+				<string>右侧</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>100</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoTopPercentScale</string>
+			<key>label</key>
+			<string>顶部百分比大小 %</string>
+			<key>max</key>
+			<integer>150</integer>
+			<key>min</key>
+			<integer>50</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>resetDuoTopPercent</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>重置顶部百分比大小</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoChargeFlow</string>
+			<key>label</key>
+			<string>充电时显示流动</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoAlwaysFlow</string>
+			<key>label</key>
+			<string>始终显示电池流动</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoFlowColorMode</string>
+			<key>label</key>
+			<string>常显流动颜色</string>
+			<key>validTitles</key>
+			<array>
+				<string>跟随系统</string>
+				<string>按电量</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoChargeAnim</string>
+			<key>label</key>
+			<string>充电动画（呼吸脉冲）</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoLongPressCompat</string>
+			<key>label</key>
+			<string>长按展开详情（兼容）</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoTapExpand</string>
+			<key>label</key>
+			<string>点击展开</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>胶囊样式下填写内容模板后显示，如 {time} 或 {date} {lunar}，可用 \n 换行。</string>
+			<key>label</key>
+			<string>Duo 星环 · 胶囊文字（时间/日期/农历）</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string></string>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoClockFormat</string>
+			<key>label</key>
+			<string>自定义时间格式</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>MM.dd</string>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoDateFormat</string>
+			<key>label</key>
+			<string>日期格式</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoLunarDisplay</string>
+			<key>label</key>
+			<string>农历格式</string>
+			<key>validTitles</key>
+			<array>
+				<string>月和日</string>
+				<string>月</string>
+				<string>日</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string></string>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoContentText</string>
+			<key>label</key>
+			<string>内容模板 {time} {date} {lunar}</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoTextAlignment</string>
+			<key>label</key>
+			<string>文字对齐</string>
+			<key>validTitles</key>
+			<array>
+				<string>左</string>
+				<string>居中</string>
+				<string>右</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>1</integer>
+				<integer>0</integer>
+				<integer>2</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoTextXOffset</string>
+			<key>label</key>
+			<string>文字横向偏移 pt</string>
+			<key>max</key>
+			<integer>12</integer>
+			<key>min</key>
+			<integer>-12</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoTextFontWeight</string>
+			<key>label</key>
+			<string>字重 %</string>
+			<key>max</key>
+			<integer>100</integer>
+			<key>min</key>
+			<integer>0</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>100</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoTextFontScale</string>
+			<key>label</key>
+			<string>字号 %</string>
+			<key>max</key>
+			<integer>150</integer>
+			<key>min</key>
+			<integer>50</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoTextAutoFit</string>
+			<key>label</key>
+			<string>文字自动缩小</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoTextInverted</string>
+			<key>label</key>
+			<string>文字反色</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Duo 星环 · 颜色与描边</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoBatteryTrackTransparent</string>
+			<key>label</key>
+			<string>已用电池透明</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCellularInactiveTransparent</string>
+			<key>label</key>
+			<string>未亮信号透明</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoWifiInactiveTransparent</string>
+			<key>label</key>
+			<string>未亮 Wi-Fi 透明</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>100</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoOutlineWidth</string>
+			<key>label</key>
+			<string>描边宽度 %</string>
+			<key>max</key>
+			<integer>300</integer>
+			<key>min</key>
+			<integer>50</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCustomColors</string>
+			<key>label</key>
+			<string>使用自定义颜色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoColorAdaptive</string>
+			<key>label</key>
+			<string>颜色自适应背景</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoSystemColorCharging</string>
+			<key>label</key>
+			<string>充电时用系统电池颜色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
 			<string>PSLinkListCell</string>
 			<key>default</key>
 			<string>system</string>
@@ -696,28 +1352,34 @@
 			<key>key</key>
 			<string>duoColor</string>
 			<key>label</key>
-			<string>星环颜色</string>
+			<string>星环/电池颜色</string>
 			<key>validTitles</key>
 			<array>
 				<string>跟随系统</string>
 				<string>白色</string>
 				<string>黑色</string>
-				<string>青色</string>
+				<string>红色</string>
+				<string>橙色</string>
+				<string>黄色</string>
 				<string>绿色</string>
+				<string>青色</string>
+				<string>蓝色</string>
 				<string>紫色</string>
 				<string>粉色</string>
-				<string>橙色</string>
 			</array>
 			<key>validValues</key>
 			<array>
 				<string>system</string>
 				<string>white</string>
 				<string>black</string>
-				<string>cyan</string>
+				<string>red</string>
+				<string>orange</string>
+				<string>yellow</string>
 				<string>green</string>
+				<string>cyan</string>
+				<string>blue</string>
 				<string>purple</string>
 				<string>pink</string>
-				<string>orange</string>
 			</array>
 		</dict>
 		<dict>
@@ -735,17 +1397,31 @@
 			<string>充电颜色</string>
 			<key>validTitles</key>
 			<array>
+				<string>跟随系统</string>
+				<string>白色</string>
+				<string>黑色</string>
+				<string>红色</string>
+				<string>橙色</string>
+				<string>黄色</string>
 				<string>绿色</string>
 				<string>青色</string>
-				<string>黄色</string>
-				<string>白色</string>
+				<string>蓝色</string>
+				<string>紫色</string>
+				<string>粉色</string>
 			</array>
 			<key>validValues</key>
 			<array>
+				<string>system</string>
+				<string>white</string>
+				<string>black</string>
+				<string>red</string>
+				<string>orange</string>
+				<string>yellow</string>
 				<string>green</string>
 				<string>cyan</string>
-				<string>yellow</string>
-				<string>white</string>
+				<string>blue</string>
+				<string>purple</string>
+				<string>pink</string>
 			</array>
 		</dict>
 		<dict>
@@ -763,18 +1439,214 @@
 			<string>低电量颜色</string>
 			<key>validTitles</key>
 			<array>
+				<string>跟随系统</string>
+				<string>白色</string>
+				<string>黑色</string>
 				<string>红色</string>
 				<string>橙色</string>
+				<string>黄色</string>
+				<string>绿色</string>
+				<string>青色</string>
+				<string>蓝色</string>
+				<string>紫色</string>
 				<string>粉色</string>
-				<string>白色</string>
 			</array>
 			<key>validValues</key>
 			<array>
+				<string>system</string>
+				<string>white</string>
+				<string>black</string>
 				<string>red</string>
 				<string>orange</string>
+				<string>yellow</string>
+				<string>green</string>
+				<string>cyan</string>
+				<string>blue</string>
+				<string>purple</string>
 				<string>pink</string>
-				<string>white</string>
 			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>system</string>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoWifiColor</string>
+			<key>label</key>
+			<string>Wi-Fi 颜色</string>
+			<key>validTitles</key>
+			<array>
+				<string>跟随系统</string>
+				<string>白色</string>
+				<string>黑色</string>
+				<string>红色</string>
+				<string>橙色</string>
+				<string>黄色</string>
+				<string>绿色</string>
+				<string>青色</string>
+				<string>蓝色</string>
+				<string>紫色</string>
+				<string>粉色</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>system</string>
+				<string>white</string>
+				<string>black</string>
+				<string>red</string>
+				<string>orange</string>
+				<string>yellow</string>
+				<string>green</string>
+				<string>cyan</string>
+				<string>blue</string>
+				<string>purple</string>
+				<string>pink</string>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>system</string>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCellularColor</string>
+			<key>label</key>
+			<string>5G/LTE 颜色</string>
+			<key>validTitles</key>
+			<array>
+				<string>跟随系统</string>
+				<string>白色</string>
+				<string>黑色</string>
+				<string>红色</string>
+				<string>橙色</string>
+				<string>黄色</string>
+				<string>绿色</string>
+				<string>青色</string>
+				<string>蓝色</string>
+				<string>紫色</string>
+				<string>粉色</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>system</string>
+				<string>white</string>
+				<string>black</string>
+				<string>red</string>
+				<string>orange</string>
+				<string>yellow</string>
+				<string>green</string>
+				<string>cyan</string>
+				<string>blue</string>
+				<string>purple</string>
+				<string>pink</string>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>system</string>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoSim1Color</string>
+			<key>label</key>
+			<string>SIM 1 颜色</string>
+			<key>validTitles</key>
+			<array>
+				<string>跟随系统</string>
+				<string>白色</string>
+				<string>黑色</string>
+				<string>红色</string>
+				<string>橙色</string>
+				<string>黄色</string>
+				<string>绿色</string>
+				<string>青色</string>
+				<string>蓝色</string>
+				<string>紫色</string>
+				<string>粉色</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>system</string>
+				<string>white</string>
+				<string>black</string>
+				<string>red</string>
+				<string>orange</string>
+				<string>yellow</string>
+				<string>green</string>
+				<string>cyan</string>
+				<string>blue</string>
+				<string>purple</string>
+				<string>pink</string>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>system</string>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoSim2Color</string>
+			<key>label</key>
+			<string>SIM 2 颜色</string>
+			<key>validTitles</key>
+			<array>
+				<string>跟随系统</string>
+				<string>白色</string>
+				<string>黑色</string>
+				<string>红色</string>
+				<string>橙色</string>
+				<string>黄色</string>
+				<string>绿色</string>
+				<string>青色</string>
+				<string>蓝色</string>
+				<string>紫色</string>
+				<string>粉色</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>system</string>
+				<string>white</string>
+				<string>black</string>
+				<string>red</string>
+				<string>orange</string>
+				<string>yellow</string>
+				<string>green</string>
+				<string>cyan</string>
+				<string>blue</string>
+				<string>purple</string>
+				<string>pink</string>
+			</array>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>resetDuoColors</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>重置颜色</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Duo 星环 · 网络图标与信号</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
@@ -822,15 +1694,167 @@
 			<key>PostNotification</key>
 			<string>com.suifeng.rhythm/ReloadPrefs</string>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
+			<string>PSLinkListCell</string>
 			<key>default</key>
-			<true/>
+			<integer>0</integer>
 			<key>defaults</key>
 			<string>com.suifeng.rhythm</string>
 			<key>key</key>
-			<string>duoChargeAnim</string>
+			<string>duoSignalSim</string>
 			<key>label</key>
-			<string>充电动画（呼吸脉冲）</string>
+			<string>显示信号的 SIM</string>
+			<key>validTitles</key>
+			<array>
+				<string>全部 SIM</string>
+				<string>仅 SIM 1</string>
+				<string>仅 SIM 2</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>100</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoNetworkIconScale</string>
+			<key>label</key>
+			<string>网络图标大小 %</string>
+			<key>max</key>
+			<integer>200</integer>
+			<key>min</key>
+			<integer>50</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>100</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoWifiStroke</string>
+			<key>label</key>
+			<string>Wi-Fi 线条粗细 %</string>
+			<key>max</key>
+			<integer>150</integer>
+			<key>min</key>
+			<integer>50</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoOrbitNetworkX</string>
+			<key>label</key>
+			<string>Orbit 网络图标横向偏移</string>
+			<key>max</key>
+			<integer>16</integer>
+			<key>min</key>
+			<integer>-16</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoOrbitNetworkY</string>
+			<key>label</key>
+			<string>Orbit 网络图标纵向偏移</string>
+			<key>max</key>
+			<integer>16</integer>
+			<key>min</key>
+			<integer>-16</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCapsuleNetworkX</string>
+			<key>label</key>
+			<string>胶囊网络图标横向偏移</string>
+			<key>max</key>
+			<integer>16</integer>
+			<key>min</key>
+			<integer>-16</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCapsuleNetworkY</string>
+			<key>label</key>
+			<string>胶囊网络图标纵向偏移</string>
+			<key>max</key>
+			<integer>16</integer>
+			<key>min</key>
+			<integer>-16</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Duo 星环 · VPN 指示</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoHideVpn</string>
+			<key>label</key>
+			<string>隐藏 VPN 图标</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
@@ -842,9 +1866,395 @@
 			<key>defaults</key>
 			<string>com.suifeng.rhythm</string>
 			<key>key</key>
-			<string>duoTapExpand</string>
+			<string>duoVpnIndicator</string>
 			<key>label</key>
-			<string>点击展开</string>
+			<string>VPN 状态着色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>cyan</string>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoVpnColor</string>
+			<key>label</key>
+			<string>VPN 指示颜色</string>
+			<key>validTitles</key>
+			<array>
+				<string>跟随系统</string>
+				<string>白色</string>
+				<string>黑色</string>
+				<string>红色</string>
+				<string>橙色</string>
+				<string>黄色</string>
+				<string>绿色</string>
+				<string>青色</string>
+				<string>蓝色</string>
+				<string>紫色</string>
+				<string>粉色</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>system</string>
+				<string>white</string>
+				<string>black</string>
+				<string>red</string>
+				<string>orange</string>
+				<string>yellow</string>
+				<string>green</string>
+				<string>cyan</string>
+				<string>blue</string>
+				<string>purple</string>
+				<string>pink</string>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoVpnReverse</string>
+			<key>label</key>
+			<string>反转指示（断开时着色）</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoVpnKeepCellular</string>
+			<key>label</key>
+			<string>不给信号强度着色</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoNetworkUseVpnColor</string>
+			<key>label</key>
+			<string>网络图标用 VPN 颜色</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Duo 星环 · 显示范围与动画</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoHideHome</string>
+			<key>label</key>
+			<string>主屏幕隐藏状态栏</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoHideLock</string>
+			<key>label</key>
+			<string>锁屏隐藏状态栏</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoHideControlCenter</string>
+			<key>label</key>
+			<string>控制中心隐藏状态栏</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoShowLock</string>
+			<key>label</key>
+			<string>锁屏显示星环</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoUnlockAnim</string>
+			<key>label</key>
+			<string>解锁后返回动画</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCcAnim</string>
+			<key>label</key>
+			<string>控制中心返回动画</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoRevealMode</string>
+			<key>label</key>
+			<string>Orbit 出现动画</string>
+			<key>validTitles</key>
+			<array>
+				<string>当前动画</string>
+				<string>先对齐再变换</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Duo 星环 · 灵动岛避让（星环）</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoIslandAvoid</string>
+			<key>label</key>
+			<string>避让展开的灵动岛</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoIslandOverflow</string>
+			<key>label</key>
+			<string>溢出行为</string>
+			<key>validTitles</key>
+			<array>
+				<string>隐藏胶囊</string>
+				<string>收窄胶囊</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoNarrowKeepIcons</string>
+			<key>label</key>
+			<string>收窄时保留图标区</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>只改显示，不改真实连接。</string>
+			<key>label</key>
+			<string>Duo 星环 · 信号覆盖（显示）</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoWifiOverride</string>
+			<key>label</key>
+			<string>覆盖 Wi-Fi 强度</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>3</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoWifiOverrideValue</string>
+			<key>label</key>
+			<string>Wi-Fi 强度</string>
+			<key>validTitles</key>
+			<array>
+				<string>0</string>
+				<string>1</string>
+				<string>2</string>
+				<string>3</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCellOverride</string>
+			<key>label</key>
+			<string>覆盖蜂窝信号强度</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>4</integer>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duoCellOverrideValue</string>
+			<key>label</key>
+			<string>蜂窝信号强度</string>
+			<key>validTitles</key>
+			<array>
+				<string>0</string>
+				<string>1</string>
+				<string>2</string>
+				<string>3</string>
+				<string>4</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+				<integer>4</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.suifeng.rhythm/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.suifeng.rhythm</string>
+			<key>key</key>
+			<string>duo5GAOverride</string>
+			<key>label</key>
+			<string>显示 5G-A 标记</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Duo 星环 · 操作</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>exportDuoDiagnostics</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>导出诊断信息</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>resetDuoDefaults</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>恢复星环默认</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -872,7 +2282,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.4.0 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底 · Duo 星环</string>
+			<string>Rhythm 1.4.1 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底 · Duo 星环</string>
 			<key>label</key>
 			<string></string>
 		</dict>

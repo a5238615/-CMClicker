@@ -80,10 +80,7 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"opacity", @"sensitivity", @"mirror", @"showWhenPaused",
         @"draggable", @"displayScope",
         @"realAudio", @"adaptiveColor", @"islandAvoid",
-        @"duoRing", @"duoSize", @"duoPercent", @"duoOffsetX",
-        @"duoStyle", @"duoCombined", @"duoOffsetY", @"duoCapsuleSpacing",
-        @"duoColor", @"duoChargeColor", @"duoLowColor", @"duoChargeAnim",
-        @"duoTapExpand", @"duoShowDots", @"duoShowWifi", @"duoShowNetwork",
+        @"duoRing", @"duoStyle", @"duoCombined", @"duoSize", @"duoOffsetX", @"duoOffsetY", @"duoOrbitScale", @"duoOrbitOffsetX", @"duoOrbitOffsetY", @"duoCapsuleScale", @"duoCapsuleWidthAdj", @"duoCapsuleHeightAdj", @"duoCapsuleOffsetX", @"duoCapsuleOffsetY", @"duoCapsuleSpacing", @"duoCapsuleHideOutline", @"duoCapsuleHideNetwork", @"duoPercent", @"duoPercentPos", @"duoTopPercentScale", @"duoChargeFlow", @"duoAlwaysFlow", @"duoFlowColorMode", @"duoChargeAnim", @"duoLongPressCompat", @"duoTapExpand", @"duoClockFormat", @"duoDateFormat", @"duoLunarDisplay", @"duoContentText", @"duoTextAlignment", @"duoTextXOffset", @"duoTextFontWeight", @"duoTextFontScale", @"duoTextAutoFit", @"duoTextInverted", @"duoBatteryTrackTransparent", @"duoCellularInactiveTransparent", @"duoWifiInactiveTransparent", @"duoOutlineWidth", @"duoCustomColors", @"duoColorAdaptive", @"duoSystemColorCharging", @"duoColor", @"duoChargeColor", @"duoLowColor", @"duoWifiColor", @"duoCellularColor", @"duoSim1Color", @"duoSim2Color", @"duoShowDots", @"duoShowWifi", @"duoShowNetwork", @"duoSignalSim", @"duoNetworkIconScale", @"duoWifiStroke", @"duoOrbitNetworkX", @"duoOrbitNetworkY", @"duoCapsuleNetworkX", @"duoCapsuleNetworkY", @"duoHideVpn", @"duoVpnIndicator", @"duoVpnColor", @"duoVpnReverse", @"duoVpnKeepCellular", @"duoNetworkUseVpnColor", @"duoHideHome", @"duoHideLock", @"duoHideControlCenter", @"duoShowLock", @"duoUnlockAnim", @"duoCcAnim", @"duoRevealMode", @"duoIslandAvoid", @"duoIslandOverflow", @"duoNarrowKeepIcons", @"duoWifiOverride", @"duoWifiOverrideValue", @"duoCellOverride", @"duoCellOverrideValue", @"duo5GAOverride",
     ];
 }
 
@@ -98,6 +95,7 @@ typedef NS_ENUM(NSInteger, RHRowType) {
     RHRowTypeButton,
     RHRowTypeStatus,
     RHRowTypePage,
+    RHRowTypeText,
 };
 
 @interface RHRow : NSObject
@@ -119,14 +117,25 @@ typedef NS_ENUM(NSInteger, RHRowType) {
                    titles:(NSArray<NSString *> *)titles
                    values:(NSArray *)values default:(id)d;
 + (instancetype)buttonRow:(NSString *)title action:(NSString *)action;
++ (instancetype)textRow:(NSString *)title key:(NSString *)key default:(NSString *)d {
+    RHRow *r = [RHRow new];
+    r.type = RHRowTypeText; r.title = title; r.key = key; r.choiceDefault = d;
+    return r;
+}
 + (instancetype)statusRow:(NSString *)title key:(NSString *)key;
 + (instancetype)pageRow:(NSString *)title;
++ (instancetype)textRow:(NSString *)title key:(NSString *)key default:(NSString *)d;
 @end
 
 @implementation RHRow
 + (instancetype)pageRow:(NSString *)title {
     RHRow *r = [RHRow new];
     r.type = RHRowTypePage; r.title = title;
+    return r;
+}
++ (instancetype)textRow:(NSString *)title key:(NSString *)key default:(NSString *)d {
+    RHRow *r = [RHRow new];
+    r.type = RHRowTypeText; r.title = title; r.key = key; r.choiceDefault = d;
     return r;
 }
 + (instancetype)statusRow:(NSString *)title key:(NSString *)key {
@@ -184,12 +193,113 @@ typedef NS_ENUM(NSInteger, RHRowType) {
 // and posts ReloadPrefs, so the ring updates immediately.
 static NSArray<RHSection *> *RHBuildDuoSections(void) {
     return @[
-        [RHSection section:@"Duo 星环"
-                    footer:@"电池星环替换原生信号、Wi-Fi、电池与网络标识。点进去调试样式、颜色、大小位置与动画。"
-                      rows:@[
-            [RHRow pageRow:@"Duo 星环设置"],
+        [RHSection section:@"Duo 星环" footer:@"对照 DuoIcon 功能自研实现，全部立即生效。" rows:@[
+            [RHRow switchRow:@"启用 Duo 星环" key:@"duoRing" default:YES],
+            [RHRow choiceRow:@"样式" key:@"duoStyle" titles:@[@"星环 Orbit", @"胶囊 Capsule"] values:@[@0, @1] default:@0],
+            [RHRow switchRow:@"合并图标" key:@"duoCombined" default:YES],
+            [RHRow sliderRow:@"整体大小 %" key:@"duoSize" min:50 max:150 default:100 integer:NO],
+            [RHRow sliderRow:@"横向位置微调" key:@"duoOffsetX" min:-30 max:30 default:0 integer:NO],
+            [RHRow sliderRow:@"纵向位置微调" key:@"duoOffsetY" min:-30 max:30 default:0 integer:NO],
+        ]],
+        [RHSection section:@"星环 Orbit 几何" footer:nil rows:@[
+            [RHRow sliderRow:@"Orbit 整体缩放 %" key:@"duoOrbitScale" min:50 max:150 default:100 integer:NO],
+            [RHRow sliderRow:@"Orbit 横向偏移" key:@"duoOrbitOffsetX" min:-24 max:24 default:0 integer:NO],
+            [RHRow sliderRow:@"Orbit 纵向偏移" key:@"duoOrbitOffsetY" min:-24 max:24 default:0 integer:NO],
+        ]],
+        [RHSection section:@"胶囊 Capsule 几何" footer:nil rows:@[
+            [RHRow sliderRow:@"胶囊整体缩放 %" key:@"duoCapsuleScale" min:50 max:150 default:100 integer:NO],
+            [RHRow sliderRow:@"胶囊宽度调整 pt" key:@"duoCapsuleWidthAdj" min:-200 max:200 default:0 integer:NO],
+            [RHRow sliderRow:@"胶囊高度调整 pt" key:@"duoCapsuleHeightAdj" min:-24 max:24 default:0 integer:NO],
+            [RHRow sliderRow:@"胶囊横向偏移" key:@"duoCapsuleOffsetX" min:-24 max:24 default:0 integer:NO],
+            [RHRow sliderRow:@"胶囊纵向偏移" key:@"duoCapsuleOffsetY" min:-24 max:24 default:0 integer:NO],
+            [RHRow sliderRow:@"胶囊间距" key:@"duoCapsuleSpacing" min:0 max:20 default:6 integer:NO],
+            [RHRow switchRow:@"隐藏胶囊电池描边" key:@"duoCapsuleHideOutline" default:NO],
+            [RHRow switchRow:@"隐藏胶囊网络图标" key:@"duoCapsuleHideNetwork" default:NO],
+        ]],
+        [RHSection section:@"电池百分比与动画" footer:nil rows:@[
+            [RHRow switchRow:@"显示电量百分比" key:@"duoPercent" default:YES],
+            [RHRow choiceRow:@"Orbit 百分比位置" key:@"duoPercentPos" titles:@[@"左侧", @"顶部", @"右侧"] values:@[@0, @1, @2] default:@1],
+            [RHRow sliderRow:@"顶部百分比大小 %" key:@"duoTopPercentScale" min:50 max:150 default:100 integer:NO],
+            [RHRow buttonRow:@"重置顶部百分比大小" action:@"resetDuoTopPercent"],
+            [RHRow switchRow:@"充电时显示流动" key:@"duoChargeFlow" default:YES],
+            [RHRow switchRow:@"始终显示电池流动" key:@"duoAlwaysFlow" default:NO],
+            [RHRow choiceRow:@"常显流动颜色" key:@"duoFlowColorMode" titles:@[@"跟随系统", @"按电量"] values:@[@0, @1] default:@0],
+            [RHRow switchRow:@"充电动画（呼吸脉冲）" key:@"duoChargeAnim" default:YES],
+            [RHRow switchRow:@"长按展开详情（兼容）" key:@"duoLongPressCompat" default:NO],
+            [RHRow switchRow:@"点击展开" key:@"duoTapExpand" default:YES],
+        ]],
+        [RHSection section:@"胶囊文字（时间/日期/农历）" footer:@"胶囊样式下填写内容模板后显示，如 {time} 或 {date} {lunar}，可用 \n 换行。" rows:@[
+            [RHRow textRow:@"自定义时间格式" key:@"duoClockFormat" default:@""],
+            [RHRow textRow:@"日期格式" key:@"duoDateFormat" default:@"MM.dd"],
+            [RHRow choiceRow:@"农历格式" key:@"duoLunarDisplay" titles:@[@"月和日", @"月", @"日"] values:@[@0, @1, @2] default:@0],
+            [RHRow textRow:@"内容模板 {time} {date} {lunar}" key:@"duoContentText" default:@""],
+            [RHRow choiceRow:@"文字对齐" key:@"duoTextAlignment" titles:@[@"左", @"居中", @"右"] values:@[@1, @0, @2] default:@0],
+            [RHRow sliderRow:@"文字横向偏移 pt" key:@"duoTextXOffset" min:-12 max:12 default:0 integer:NO],
+            [RHRow sliderRow:@"字重 %" key:@"duoTextFontWeight" min:0 max:100 default:0 integer:NO],
+            [RHRow sliderRow:@"字号 %" key:@"duoTextFontScale" min:50 max:150 default:100 integer:NO],
+            [RHRow switchRow:@"文字自动缩小" key:@"duoTextAutoFit" default:YES],
+            [RHRow switchRow:@"文字反色" key:@"duoTextInverted" default:NO],
+        ]],
+        [RHSection section:@"颜色与描边" footer:nil rows:@[
+            [RHRow switchRow:@"已用电池透明" key:@"duoBatteryTrackTransparent" default:NO],
+            [RHRow switchRow:@"未亮信号透明" key:@"duoCellularInactiveTransparent" default:NO],
+            [RHRow switchRow:@"未亮 Wi-Fi 透明" key:@"duoWifiInactiveTransparent" default:NO],
+            [RHRow sliderRow:@"描边宽度 %" key:@"duoOutlineWidth" min:50 max:300 default:100 integer:NO],
+            [RHRow switchRow:@"使用自定义颜色" key:@"duoCustomColors" default:NO],
+            [RHRow switchRow:@"颜色自适应背景" key:@"duoColorAdaptive" default:YES],
+            [RHRow switchRow:@"充电时用系统电池颜色" key:@"duoSystemColorCharging" default:NO],
+            [RHRow choiceRow:@"星环/电池颜色" key:@"duoColor" titles:@[@"跟随系统", @"白色", @"黑色", @"红色", @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"] values:@[@"system", @"white", @"black", @"red", @"orange", @"yellow", @"green", @"cyan", @"blue", @"purple", @"pink"] default:@"system"],
+            [RHRow choiceRow:@"充电颜色" key:@"duoChargeColor" titles:@[@"跟随系统", @"白色", @"黑色", @"红色", @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"] values:@[@"system", @"white", @"black", @"red", @"orange", @"yellow", @"green", @"cyan", @"blue", @"purple", @"pink"] default:@"green"],
+            [RHRow choiceRow:@"低电量颜色" key:@"duoLowColor" titles:@[@"跟随系统", @"白色", @"黑色", @"红色", @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"] values:@[@"system", @"white", @"black", @"red", @"orange", @"yellow", @"green", @"cyan", @"blue", @"purple", @"pink"] default:@"red"],
+            [RHRow choiceRow:@"Wi-Fi 颜色" key:@"duoWifiColor" titles:@[@"跟随系统", @"白色", @"黑色", @"红色", @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"] values:@[@"system", @"white", @"black", @"red", @"orange", @"yellow", @"green", @"cyan", @"blue", @"purple", @"pink"] default:@"system"],
+            [RHRow choiceRow:@"5G/LTE 颜色" key:@"duoCellularColor" titles:@[@"跟随系统", @"白色", @"黑色", @"红色", @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"] values:@[@"system", @"white", @"black", @"red", @"orange", @"yellow", @"green", @"cyan", @"blue", @"purple", @"pink"] default:@"system"],
+            [RHRow choiceRow:@"SIM 1 颜色" key:@"duoSim1Color" titles:@[@"跟随系统", @"白色", @"黑色", @"红色", @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"] values:@[@"system", @"white", @"black", @"red", @"orange", @"yellow", @"green", @"cyan", @"blue", @"purple", @"pink"] default:@"system"],
+            [RHRow choiceRow:@"SIM 2 颜色" key:@"duoSim2Color" titles:@[@"跟随系统", @"白色", @"黑色", @"红色", @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"] values:@[@"system", @"white", @"black", @"red", @"orange", @"yellow", @"green", @"cyan", @"blue", @"purple", @"pink"] default:@"system"],
+            [RHRow buttonRow:@"重置颜色" action:@"resetDuoColors"],
+        ]],
+        [RHSection section:@"网络图标与信号" footer:nil rows:@[
+            [RHRow switchRow:@"双卡信号圆点" key:@"duoShowDots" default:YES],
+            [RHRow switchRow:@"Wi-Fi 图标" key:@"duoShowWifi" default:YES],
+            [RHRow switchRow:@"网络标签（5GA 等）" key:@"duoShowNetwork" default:YES],
+            [RHRow choiceRow:@"显示信号的 SIM" key:@"duoSignalSim" titles:@[@"全部 SIM", @"仅 SIM 1", @"仅 SIM 2"] values:@[@0, @1, @2] default:@0],
+            [RHRow sliderRow:@"网络图标大小 %" key:@"duoNetworkIconScale" min:50 max:200 default:100 integer:NO],
+            [RHRow sliderRow:@"Wi-Fi 线条粗细 %" key:@"duoWifiStroke" min:50 max:150 default:100 integer:NO],
+            [RHRow sliderRow:@"Orbit 网络图标横向偏移" key:@"duoOrbitNetworkX" min:-16 max:16 default:0 integer:NO],
+            [RHRow sliderRow:@"Orbit 网络图标纵向偏移" key:@"duoOrbitNetworkY" min:-16 max:16 default:0 integer:NO],
+            [RHRow sliderRow:@"胶囊网络图标横向偏移" key:@"duoCapsuleNetworkX" min:-16 max:16 default:0 integer:NO],
+            [RHRow sliderRow:@"胶囊网络图标纵向偏移" key:@"duoCapsuleNetworkY" min:-16 max:16 default:0 integer:NO],
+        ]],
+        [RHSection section:@"VPN 指示" footer:nil rows:@[
+            [RHRow switchRow:@"隐藏 VPN 图标" key:@"duoHideVpn" default:NO],
+            [RHRow switchRow:@"VPN 状态着色" key:@"duoVpnIndicator" default:YES],
+            [RHRow choiceRow:@"VPN 指示颜色" key:@"duoVpnColor" titles:@[@"跟随系统", @"白色", @"黑色", @"红色", @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"] values:@[@"system", @"white", @"black", @"red", @"orange", @"yellow", @"green", @"cyan", @"blue", @"purple", @"pink"] default:@"cyan"],
+            [RHRow switchRow:@"反转指示（断开时着色）" key:@"duoVpnReverse" default:NO],
+            [RHRow switchRow:@"不给信号强度着色" key:@"duoVpnKeepCellular" default:NO],
+            [RHRow switchRow:@"网络图标用 VPN 颜色" key:@"duoNetworkUseVpnColor" default:NO],
+        ]],
+        [RHSection section:@"显示范围与动画" footer:nil rows:@[
+            [RHRow switchRow:@"主屏幕隐藏状态栏" key:@"duoHideHome" default:NO],
+            [RHRow switchRow:@"锁屏隐藏状态栏" key:@"duoHideLock" default:NO],
+            [RHRow switchRow:@"控制中心隐藏状态栏" key:@"duoHideControlCenter" default:NO],
+            [RHRow switchRow:@"锁屏显示星环" key:@"duoShowLock" default:YES],
+            [RHRow switchRow:@"解锁后返回动画" key:@"duoUnlockAnim" default:YES],
+            [RHRow switchRow:@"控制中心返回动画" key:@"duoCcAnim" default:YES],
+            [RHRow choiceRow:@"Orbit 出现动画" key:@"duoRevealMode" titles:@[@"当前动画", @"先对齐再变换"] values:@[@0, @1] default:@0],
+        ]],
+        [RHSection section:@"灵动岛避让（星环）" footer:nil rows:@[
+            [RHRow switchRow:@"避让展开的灵动岛" key:@"duoIslandAvoid" default:YES],
+            [RHRow choiceRow:@"溢出行为" key:@"duoIslandOverflow" titles:@[@"隐藏胶囊", @"收窄胶囊"] values:@[@0, @1] default:@0],
+            [RHRow switchRow:@"收窄时保留图标区" key:@"duoNarrowKeepIcons" default:YES],
+        ]],
+        [RHSection section:@"信号覆盖（显示）" footer:@"只改显示，不改真实连接。" rows:@[
+            [RHRow switchRow:@"覆盖 Wi-Fi 强度" key:@"duoWifiOverride" default:NO],
+            [RHRow choiceRow:@"Wi-Fi 强度" key:@"duoWifiOverrideValue" titles:@[@"0", @"1", @"2", @"3"] values:@[@0, @1, @2, @3] default:@3],
+            [RHRow switchRow:@"覆盖蜂窝信号强度" key:@"duoCellOverride" default:NO],
+            [RHRow choiceRow:@"蜂窝信号强度" key:@"duoCellOverrideValue" titles:@[@"0", @"1", @"2", @"3", @"4"] values:@[@0, @1, @2, @3, @4] default:@4],
+            [RHRow switchRow:@"显示 5G-A 标记" key:@"duo5GAOverride" default:NO],
         ]],
         [RHSection section:@"操作" footer:nil rows:@[
+            [RHRow buttonRow:@"导出诊断信息" action:@"exportDuoDiagnostics"],
             [RHRow buttonRow:@"恢复星环默认" action:@"resetDuoDefaults"],
         ]],
     ];
@@ -252,15 +362,12 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"Duo 星环"
-                    footer:@"开启后用电池星环替换原生信号、Wi-Fi、电池与网络标识（5G 等）：圆环弧长是电量，环内是百分比与 Wi-Fi 强度/网络标签，双排圆点是两张 SIM 卡的信号。连接 Wi-Fi 时 Wi-Fi 图标居中、圆点在底部；未连接时圆点居中、底部是 5GA 等网络标签。充电时圆环变绿，低电量变红，低电量模式变黄。关闭立即恢复原生标识。与律动互不干扰，可同时开启。"
+                    footer:@"电池星环替换原生信号、Wi-Fi、电池与网络标识，点进去调试全部选项。"
                       rows:@[
-            [RHRow switchRow:@"启用 Duo 星环" key:@"duoRing" default:YES],
-            [RHRow sliderRow:@"星环大小 %" key:@"duoSize" min:70 max:140 default:100 integer:NO],
-            [RHRow switchRow:@"显示电量百分比" key:@"duoPercent" default:YES],
-            [RHRow sliderRow:@"横向位置微调" key:@"duoOffsetX" min:-30 max:30 default:0 integer:NO],
+            [RHRow pageRow:@"Duo 星环设置"],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.4.0 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底 · Duo 星环"
+                    footer:@"Rhythm 1.4.1 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底 · Duo 星环"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
@@ -605,6 +712,19 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             return cell;
         }
+        case RHRowTypeText: {
+            UITableViewCell *cell =
+                [tableView dequeueReusableCellWithIdentifier:@"text"];
+            if (!cell) cell = [[UITableViewCell alloc]
+                initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"text"];
+            cell.textLabel.text = row.title;
+            NSString *v = RHStringPref(row.key, row.choiceDefault ?: @"");
+            cell.detailTextLabel.text = v.length ? v : @"未设置";
+            cell.detailTextLabel.numberOfLines = 1;
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            return cell;
+        }
         case RHRowTypeButton: {
             UITableViewCell *cell =
                 [tableView dequeueReusableCellWithIdentifier:@"button"];
@@ -655,6 +775,26 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
                 [[UINavigationController alloc] initWithRootViewController:page];
             [self.host presentViewController:wrap animated:YES completion:nil];
         }
+    } else if (row.type == RHRowTypeText) {
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:row.title
+            message:@"可用 {time} {date} {lunar}，\\n 换行"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.text = RHStringPref(row.key, row.choiceDefault ?: @"");
+            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        }];
+        NSString *key = row.key;
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:@"保存"
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+                RHWritePref(key, alert.textFields.firstObject.text ?: @"");
+                [weakSelf.tableView reloadData];
+            }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+            style:UIAlertActionStyleCancel handler:nil]];
+        [self.host presentViewController:alert animated:YES completion:nil];
     } else if (row.type == RHRowTypeButton) {
         if ([row.actionName isEqualToString:@"respring"]) {
             [self respring];
@@ -662,6 +802,31 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
             [self resetDefaults];
         } else if ([row.actionName isEqualToString:@"resetDuoDefaults"]) {
             [self resetDuoDefaults];
+        } else if ([row.actionName isEqualToString:@"resetDuoColors"]) {
+            for (NSString *k in @[@"duoCustomColors",@"duoColorAdaptive",
+                 @"duoSystemColorCharging",@"duoColor",@"duoChargeColor",
+                 @"duoLowColor",@"duoWifiColor",@"duoCellularColor",
+                 @"duoSim1Color",@"duoSim2Color",@"duoVpnColor"])
+                CFPreferencesSetAppValue((__bridge CFStringRef)k, NULL,
+                    (__bridge CFStringRef)kRHPrefsDomain);
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                (__bridge CFStringRef)kRHReloadNotification, NULL, NULL, YES);
+            [self.tableView reloadData];
+        } else if ([row.actionName isEqualToString:@"resetDuoTopPercent"]) {
+            RHWritePref(@"duoTopPercentScale", @100);
+            [self.tableView reloadData];
+        } else if ([row.actionName isEqualToString:@"exportDuoDiagnostics"]) {
+            NSMutableString *text = [NSMutableString stringWithString:@"Rhythm Duo 星环诊断\n"];
+            for (NSString *k in RHAllKeys()) {
+                if (![k hasPrefix:@"duo"]) continue;
+                id v = RHCopyPref(k);
+                [text appendFormat:@"%@ = %@\n", k, v ?: @"(默认)"];
+            }
+            UIActivityViewController *share = [[UIActivityViewController alloc]
+                initWithActivityItems:@[text] applicationActivities:nil];
+            share.popoverPresentationController.sourceView = self.host.view;
+            [self.host presentViewController:share animated:YES completion:nil];
         }
     }
 }

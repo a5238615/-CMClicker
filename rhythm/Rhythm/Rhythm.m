@@ -1,6 +1,11 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.4.1: Duo ring feature parity pass (own implementation):
+// percentage position/flow, capsule text time/date/lunar, per-element
+// colors/transparency/outline, VPN indicator, SIM selection, network
+// icon geometry, hide-by-screen, return/reveal animations, island
+// overflow modes, signal overrides and diagnostics (in prefs).
 // v1.4.0: Duo ring gets its own settings sub-page with style
 // (Orbit/Capsule), combined toggle, colors, charge animation,
 // tap-to-expand and per-element visibility — all our own code.
@@ -53,6 +58,8 @@
 #import <mach-o/dyld.h>
 #import <stdlib.h>
 #import <CoreTelephony/CTTelephonyNetworkInfo.h>
+#import <ifaddrs.h>
+#import <string.h>
 
 static NSString *const kRHPrefsDomain = @"com.suifeng.rhythm";
 static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs";
@@ -593,6 +600,60 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     CGColorSpaceRelease(space);
     CGContextRestoreGState(ctx);
 }
+
+- (BOOL)db:(NSString *)k default:(BOOL)d {
+    id v = self.duoPrefs[k];
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : d;
+}
+- (double)dd:(NSString *)k default:(double)d {
+    id v = self.duoPrefs[k];
+    return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : d;
+}
+- (NSString *)ds:(NSString *)k default:(NSString *)d {
+    id v = self.duoPrefs[k];
+    return [v isKindOfClass:[NSString class]] ? v : d;
+}
+- (UIColor *)elementColor:(NSString *)key fallback:(UIColor *)fb {
+    if (![self db:@"duoCustomColors" default:NO]) return fb;
+    NSString *name = [self ds:key default:@"system"];
+    if ([name isEqualToString:@"system"]) return fb;
+    return RHDuoNamedColor(name, fb);
+}
+- (UIColor *)vpnTinted:(UIColor *)base {
+    BOOL active = self.vpnActive;
+    if ([self db:@"duoVpnReverse" default:NO]) active = !active;
+    if (!active || ![self db:@"duoVpnIndicator" default:YES]) return base;
+    return RHDuoNamedColor([self ds:@"duoVpnColor" default:@"cyan"], UIColor.systemCyanColor);
+}
+- (NSString *)capsuleText {
+    NSString *tpl = [self ds:@"duoContentText" default:@""];
+    if (!tpl.length) return nil;
+    NSDate *now = [NSDate date];
+    NSDateFormatter *f = [NSDateFormatter new];
+    NSString *clockFmt = [self ds:@"duoClockFormat" default:@""];
+    f.dateFormat = clockFmt.length ? clockFmt : @"HH:mm";
+    NSString *time = [f stringFromDate:now];
+    NSString *dateFmt = [self ds:@"duoDateFormat" default:@"MM.dd"];
+    f.dateFormat = dateFmt.length ? dateFmt : @"MM.dd";
+    NSString *date = [f stringFromDate:now];
+    NSCalendar *cal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierChinese];
+    NSDateComponents *comp = [cal components:NSCalendarUnitMonth | NSCalendarUnitDay fromDate:now];
+    NSArray *months = @[@"正",@"二",@"三",@"四",@"五",@"六",@"七",@"八",@"九",@"十",@"冬",@"腊"];
+    NSArray *days = @[@"初一",@"初二",@"初三",@"初四",@"初五",@"初六",@"初七",@"初八",@"初九",@"初十",
+                      @"十一",@"十二",@"十三",@"十四",@"十五",@"十六",@"十七",@"十八",@"十九",@"二十",
+                      @"廿一",@"廿二",@"廿三",@"廿四",@"廿五",@"廿六",@"廿七",@"廿八",@"廿九",@"三十"];
+    NSString *lm = (comp.month >= 1 && comp.month <= 12) ? months[comp.month - 1] : @"";
+    NSString *ld = (comp.day >= 1 && comp.day <= 30) ? days[comp.day - 1] : @"";
+    NSInteger mode = (NSInteger)[self dd:@"duoLunarDisplay" default:0];
+    NSString *lunar = mode == 1 ? [lm stringByAppendingString:@"月"]
+                    : mode == 2 ? ld
+                    : [NSString stringWithFormat:@"%@月%@", lm, ld];
+    NSString *out = [[tpl stringByReplacingOccurrencesOfString:@"{time}" withString:time]
+        stringByReplacingOccurrencesOfString:@"{date}" withString:date];
+    out = [out stringByReplacingOccurrencesOfString:@"{lunar}" withString:lunar];
+    out = [out stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
+    return out;
+}
 - (void)drawRect:(CGRect)rect {
     NSInteger count = (NSInteger)self.levels.count;
     if (count == 0) return;
@@ -786,6 +847,9 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic) BOOL showWifi;
 @property (nonatomic) BOOL showNetwork;
 @property (nonatomic) BOOL expanded;         // tap-to-expand detail
+@property (nonatomic, copy) NSDictionary *duoPrefs; // snapshot of duo* keys
+@property (nonatomic) BOOL vpnActive;
+@property (nonatomic) double flowPhase;      // 0-1 battery flow animation
 @end
 
 // Duo window: touch-through everywhere except the ring itself when
@@ -837,12 +901,21 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     if (D < 8) return;
     CGPoint c = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
     UIColor *fg = self.foregroundColor ?: UIColor.whiteColor;
-    CGFloat lw = MAX(2.4, D * 0.105);
+    CGFloat lw = MAX(1.2, D * 0.105 * (CGFloat)[self dd:@"duoOutlineWidth" default:100] / 100.0);
     CGFloat radius = (D - lw) / 2.0 - 0.5;
     double level = self.batteryLevel < 0 ? 0 : RHClamp(self.batteryLevel, 0, 1);
-    UIColor *arcColor = fg;
-    if (self.charging) arcColor = self.chargeColor ?: UIColor.systemGreenColor;
-    else if (level <= 0.20) arcColor = self.lowColor ?: UIColor.systemRedColor;
+    UIColor *batteryBase = [self elementColor:@"duoColor" fallback:fg];
+    UIColor *arcColor = batteryBase;
+    if (self.charging) {
+        arcColor = [self db:@"duoSystemColorCharging" default:NO]
+            ? UIColor.systemGreenColor
+            : ([self db:@"duoCustomColors" default:NO]
+               ? [self elementColor:@"duoChargeColor" fallback:UIColor.systemGreenColor]
+               : (self.chargeColor ?: UIColor.systemGreenColor));
+    }
+    else if (level <= 0.20) arcColor = [self db:@"duoCustomColors" default:NO]
+        ? [self elementColor:@"duoLowColor" fallback:UIColor.systemRedColor]
+        : (self.lowColor ?: UIColor.systemRedColor);
     else if (self.lowPower) arcColor = UIColor.systemYellowColor;
     if (self.style == 1) {
         [self drawCapsuleInRect:rect foreground:fg arcColor:arcColor level:level];
@@ -860,7 +933,7 @@ static UIColor *RHOutlineColor(double bgLuminance) {
             endAngle:leftEdge - drawable clockwise:NO];
         grey.lineWidth = lw;
         grey.lineCapStyle = kCGLineCapRound;
-        [[fg colorWithAlphaComponent:0.32] setStroke];
+        [[fg colorWithAlphaComponent:[self db:@"duoBatteryTrackTransparent" default:NO] ? 0.0 : 0.32] setStroke];
         [grey stroke];
     }
     // Remaining charge: solid arc, left side first.
@@ -872,6 +945,25 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         [arcColor setStroke];
         [arc stroke];
     }
+    // Battery flow: a bright segment travelling along the arc.
+    BOOL flowOn = ([self db:@"duoChargeFlow" default:YES] && self.charging) ||
+                  [self db:@"duoAlwaysFlow" default:NO];
+    if (flowOn && whiteSweep > 0.2) {
+        UIColor *flowColor = arcColor;
+        if (!self.charging && (NSInteger)[self dd:@"duoFlowColorMode" default:0] == 1)
+            flowColor = level <= 0.2 ? UIColor.systemRedColor
+                      : level <= 0.5 ? UIColor.systemYellowColor
+                      : UIColor.systemGreenColor;
+        CGFloat seg = drawable * 0.16;
+        CGFloat start = leftEdge - fmod(self.flowPhase, 1.0) * whiteSweep;
+        UIBezierPath *flow = [UIBezierPath bezierPathWithArcCenter:c radius:radius
+            startAngle:start endAngle:MAX(start - seg, leftEdge - whiteSweep)
+            clockwise:NO];
+        flow.lineWidth = lw;
+        flow.lineCapStyle = kCGLineCapRound;
+        [[flowColor colorWithAlphaComponent:0.85] setStroke];
+        [flow stroke];
+    }
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     CGFloat top = c.y - D / 2.0;
     // Percentage nested in the top opening (opening stays if hidden;
@@ -880,14 +972,20 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         NSString *text = self.batteryLevel < 0 ? @"--"
             : [NSString stringWithFormat:@"%d",
                (int)lround(RHClamp(self.batteryLevel, 0, 1) * 100)];
-        UIFont *font = [UIFont systemFontOfSize:D * 0.29
+        NSInteger pos = (NSInteger)[self dd:@"duoPercentPos" default:1];
+        CGFloat scale = pos == 1
+            ? (CGFloat)[self dd:@"duoTopPercentScale" default:100] / 100.0 : 1.0;
+        UIFont *font = [UIFont systemFontOfSize:D * 0.29 * scale
                                          weight:UIFontWeightBold];
         NSDictionary *attrs = @{NSFontAttributeName: font,
-                                NSForegroundColorAttributeName: fg};
+                                NSForegroundColorAttributeName: arcColor};
         CGSize size = [text sizeWithAttributes:attrs];
-        [text drawAtPoint:CGPointMake(c.x - size.width / 2,
-                                      top + D * 0.185 - size.height / 2)
-           withAttributes:attrs];
+        CGPoint pt = pos == 0
+            ? CGPointMake(rect.origin.x - size.width - 4, c.y - size.height / 2)
+            : pos == 2
+            ? CGPointMake(CGRectGetMaxX(rect) + 4, c.y - size.height / 2)
+            : CGPointMake(c.x - size.width / 2, top + D * 0.185 - size.height / 2);
+        [text drawAtPoint:pt withAttributes:attrs];
     } else if (self.charging) {
         UIImage *bolt = [UIImage systemImageNamed:@"bolt.fill"];
         if (bolt) {
@@ -923,9 +1021,14 @@ static UIColor *RHOutlineColor(double bgLuminance) {
             CGFloat frac = wifi ? (dual ? (row == 0 ? 0.675 : 0.775) : 0.725)
                                 : (dual ? (row == 0 ? 0.425 : 0.545) : 0.485);
             CGFloat y = top + D * frac;
+            UIColor *simColor = [self elementColor:(row == 0 ? @"duoSim1Color" : @"duoSim2Color")
+                                          fallback:[self elementColor:@"duoCellularColor" fallback:fg]];
+            if (![self db:@"duoVpnKeepCellular" default:NO])
+                simColor = [self vpnTinted:simColor];
             for (NSInteger i = 0; i < 4; i++) {
-                UIColor *col = i < bars ? fg
-                               : [fg colorWithAlphaComponent:0.32];
+                UIColor *col = i < bars ? simColor
+                    : [simColor colorWithAlphaComponent:
+                        [self db:@"duoCellularInactiveTransparent" default:NO] ? 0.0 : 0.32];
                 [col setFill];
                 CGContextFillEllipseInRect(ctx,
                     CGRectMake(x0 + spacing * i - dr, y - dr, dr * 2, dr * 2));
@@ -935,45 +1038,59 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     if (wifi) {
         // Middle: Wi-Fi symbol (strength arcs when captured, plain
         // symbol otherwise — never fake full strength).
-        CGFloat midY = top + D * 0.465;
+        CGFloat netScale = (CGFloat)[self dd:@"duoNetworkIconScale" default:100] / 100.0;
+        CGFloat netX = (CGFloat)[self dd:@"duoOrbitNetworkX" default:0];
+        CGFloat netY = (CGFloat)[self dd:@"duoOrbitNetworkY" default:0];
+        CGFloat midY = top + D * 0.465 + netY;
         if (self.wifiBars >= 0) {
             CGFloat baseY = midY + D * 0.085;
             for (NSInteger i = 0; i < 3; i++) {
-                CGFloat r = D * (0.060 + 0.052 * i);
+                CGFloat r = D * (0.060 + 0.052 * i) * netScale;
                 UIBezierPath *fan = [UIBezierPath bezierPathWithArcCenter:
-                    CGPointMake(c.x, baseY) radius:r
+                    CGPointMake(c.x + netX, baseY) radius:r
                     startAngle:-M_PI * 0.78 endAngle:-M_PI * 0.22 clockwise:YES];
-                fan.lineWidth = MAX(1.4, D * 0.052);
+                fan.lineWidth = MAX(1.0, D * 0.052 * (CGFloat)[self dd:@"duoWifiStroke" default:100] / 100.0);
                 fan.lineCapStyle = kCGLineCapRound;
-                UIColor *col = i < self.wifiBars ? fg
-                               : [fg colorWithAlphaComponent:0.32];
+                UIColor *wifiColor = [self elementColor:@"duoWifiColor" fallback:fg];
+                if ([self db:@"duoNetworkUseVpnColor" default:NO])
+                    wifiColor = [self vpnTinted:wifiColor];
+                UIColor *col = i < self.wifiBars ? wifiColor
+                    : [wifiColor colorWithAlphaComponent:
+                        [self db:@"duoWifiInactiveTransparent" default:NO] ? 0.0 : 0.32];
                 [col setStroke];
                 [fan stroke];
             }
-            [[fg colorWithAlphaComponent:self.wifiBars > 0 ? 1 : 0.32] setFill];
+            UIColor *wifiDot = [self elementColor:@"duoWifiColor" fallback:fg];
+            [[wifiDot colorWithAlphaComponent:self.wifiBars > 0 ? 1 :
+                ([self db:@"duoWifiInactiveTransparent" default:NO] ? 0.0 : 0.32)] setFill];
             CGFloat dr = MAX(1.1, D * 0.036);
-            CGContextFillEllipseInRect(ctx, CGRectMake(c.x - dr, baseY - dr,
+            CGContextFillEllipseInRect(ctx, CGRectMake(c.x + netX - dr, baseY - dr,
                                                        dr * 2, dr * 2));
         } else {
             UIImage *wifiImg = [UIImage systemImageNamed:@"wifi"];
             if (wifiImg) {
-                CGFloat w = D * 0.30;
+                CGFloat w = D * 0.30 * netScale;
                 UIImage *tinted = [wifiImg imageWithTintColor:fg
                     renderingMode:UIImageRenderingModeAlwaysOriginal];
-                [tinted drawInRect:CGRectMake(c.x - w / 2, midY - w / 2, w, w)];
+                [tinted drawInRect:CGRectMake(c.x + netX - w / 2, midY - w / 2, w, w)];
             }
         }
     } else if (self.networkLabel.length && self.combined &&
                (self.showNetwork || self.expanded)) {
         // Bottom: network label (5GA/5G/4G... captured value).
-        CGFloat bottomY = top + D * 0.745;
-        UIFont *font = [UIFont systemFontOfSize:D * 0.235
+        CGFloat netScale2 = (CGFloat)[self dd:@"duoNetworkIconScale" default:100] / 100.0;
+        CGFloat bottomY = top + D * 0.745 + (CGFloat)[self dd:@"duoOrbitNetworkY" default:0];
+        UIFont *font = [UIFont systemFontOfSize:D * 0.235 * netScale2
                                          weight:UIFontWeightBold];
+        UIColor *netColor = [self elementColor:@"duoCellularColor" fallback:fg];
+        if ([self db:@"duoNetworkUseVpnColor" default:NO])
+            netColor = [self vpnTinted:netColor];
         NSDictionary *attrs = @{NSFontAttributeName: font,
-                                NSForegroundColorAttributeName: fg};
+                                NSForegroundColorAttributeName: netColor};
         CGSize size = [self.networkLabel sizeWithAttributes:attrs];
-        [self.networkLabel drawAtPoint:CGPointMake(c.x - size.width / 2,
-                                                   bottomY - size.height / 2)
+        [self.networkLabel drawAtPoint:CGPointMake(
+            c.x + (CGFloat)[self dd:@"duoOrbitNetworkX" default:0] - size.width / 2,
+            bottomY - size.height / 2)
                         withAttributes:attrs];
     }
 }
@@ -986,7 +1103,8 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     CGFloat radius = box.size.height / 2.0;
     UIBezierPath *outline = [UIBezierPath bezierPathWithRoundedRect:box
                                                        cornerRadius:radius];
-    [[fg colorWithAlphaComponent:0.16] setFill];
+    [[fg colorWithAlphaComponent:
+        [self db:@"duoBatteryTrackTransparent" default:NO] ? 0.0 : 0.16] setFill];
     [outline fill];
     if (level > 0.01) {
         CGContextRef ctx = UIGraphicsGetCurrentContext();
@@ -998,18 +1116,73 @@ static UIColor *RHOutlineColor(double bgLuminance) {
                                           box.size.height));
         CGContextRestoreGState(ctx);
     }
-    outline.lineWidth = MAX(1.6, box.size.height * 0.07);
-    [arcColor setStroke];
-    [outline stroke];
+    if (![self db:@"duoCapsuleHideOutline" default:NO]) {
+        outline.lineWidth = MAX(0.8, box.size.height * 0.07 *
+            (CGFloat)[self dd:@"duoOutlineWidth" default:100] / 100.0);
+        [arcColor setStroke];
+        [outline stroke];
+    }
+    // Battery flow highlight travelling across the capsule fill.
+    BOOL capFlow = ([self db:@"duoChargeFlow" default:YES] && self.charging) ||
+                   [self db:@"duoAlwaysFlow" default:NO];
+    if (capFlow && level > 0.02) {
+        CGContextRef fctx = UIGraphicsGetCurrentContext();
+        CGContextSaveGState(fctx);
+        [outline addClip];
+        CGFloat fx = box.origin.x + box.size.width * (CGFloat)level *
+                     (CGFloat)fmod(self.flowPhase, 1.0);
+        [[arcColor colorWithAlphaComponent:0.55] setFill];
+        CGContextFillRect(fctx, CGRectMake(fx - 5, box.origin.y, 10, box.size.height));
+        CGContextRestoreGState(fctx);
+    }
     CGFloat H = box.size.height;
     CGFloat spacing = (CGFloat)self.capsuleSpacing;
     CGFloat x = box.origin.x + H * 0.32;
     CGFloat midY = CGRectGetMidY(box);
+    NSString *capText = [self capsuleText];
+    if (capText.length) {
+        double weightPct = [self dd:@"duoTextFontWeight" default:0];
+        UIFontWeight fw = weightPct > 66 ? UIFontWeightBold
+                        : weightPct > 33 ? UIFontWeightSemibold
+                        : UIFontWeightRegular;
+        CGFloat fs = H * 0.40 * (CGFloat)[self dd:@"duoTextFontScale" default:100] / 100.0;
+        UIColor *tc = [self db:@"duoTextInverted" default:NO]
+            ? ([fg isEqual:UIColor.whiteColor] ? UIColor.blackColor : UIColor.whiteColor)
+            : fg;
+        NSArray<NSString *> *lines = [capText componentsSeparatedByString:@"\n"];
+        if (lines.count > 2) lines = [lines subarrayWithRange:NSMakeRange(0, 2)];
+        for (NSInteger li = 0; li < (NSInteger)lines.count; li++) {
+            NSString *line = lines[li];
+            CGFloat useFs = fs;
+            NSDictionary *attrs = @{NSFontAttributeName:
+                [UIFont systemFontOfSize:useFs weight:fw],
+                NSForegroundColorAttributeName: tc};
+            CGSize size = [line sizeWithAttributes:attrs];
+            if ([self db:@"duoTextAutoFit" default:YES]) {
+                while (size.width > box.size.width * 0.55 && useFs > 6) {
+                    useFs -= 1;
+                    attrs = @{NSFontAttributeName:
+                        [UIFont systemFontOfSize:useFs weight:fw],
+                        NSForegroundColorAttributeName: tc};
+                    size = [line sizeWithAttributes:attrs];
+                }
+            }
+            NSInteger align = (NSInteger)[self dd:@"duoTextAlignment" default:0];
+            CGFloat tx = align == 1 ? box.origin.x + H * 0.30
+                       : align == 2 ? CGRectGetMaxX(box) - H * 0.30 - size.width
+                       : CGRectGetMidX(box) - size.width / 2;
+            tx += (CGFloat)[self dd:@"duoTextXOffset" default:0];
+            CGFloat ty = lines.count == 1 ? midY - size.height / 2
+                : midY + (li == 0 ? -size.height : 0);
+            [line drawAtPoint:CGPointMake(tx, ty) withAttributes:attrs];
+        }
+        return; // text mode replaces percent/dots/network inside capsule
+    }
     if (self.showPercent || self.expanded) {
         NSString *text = self.batteryLevel < 0 ? @"--"
             : [NSString stringWithFormat:@"%d%%",
                (int)lround(RHClamp(self.batteryLevel, 0, 1) * 100)];
-        UIFont *font = [UIFont systemFontOfSize:H * 0.42
+        UIFont *font = [UIFont systemFontOfSize:H * 0.42 * (CGFloat)[self dd:@"duoTopPercentScale" default:100] / 100.0
                                          weight:UIFontWeightBold];
         NSDictionary *attrs = @{NSFontAttributeName: font,
                                 NSForegroundColorAttributeName: fg};
@@ -1027,9 +1200,14 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         for (NSInteger row = 0; row < rows; row++) {
             NSInteger bars = row == 0 ? self.cellularBars : self.cellularBars2;
             CGFloat y = dual ? midY + (row == 0 ? -dr * 1.7 : dr * 1.7) : midY;
+            UIColor *simColor = [self elementColor:(row == 0 ? @"duoSim1Color" : @"duoSim2Color")
+                                          fallback:[self elementColor:@"duoCellularColor" fallback:fg]];
+            if (![self db:@"duoVpnKeepCellular" default:NO])
+                simColor = [self vpnTinted:simColor];
             for (NSInteger i = 0; i < 4; i++) {
-                UIColor *col = i < bars ? fg
-                               : [fg colorWithAlphaComponent:0.32];
+                UIColor *col = i < bars ? simColor
+                    : [simColor colorWithAlphaComponent:
+                        [self db:@"duoCellularInactiveTransparent" default:NO] ? 0.0 : 0.32];
                 [col setFill];
                 CGContextFillEllipseInRect(UIGraphicsGetCurrentContext(),
                     CGRectMake(x + gap * i - dr, y - dr, dr * 2, dr * 2));
@@ -1038,22 +1216,37 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         x += gap * 3 + dr * 2 + spacing;
     }
     if (self.combined && self.wifiConnected &&
+        ![self db:@"duoCapsuleHideNetwork" default:NO] &&
         (self.showWifi || self.expanded)) {
         UIImage *wifiImg = [UIImage systemImageNamed:@"wifi"];
         if (wifiImg) {
-            CGFloat w = H * 0.52;
+            CGFloat w = H * 0.52 * (CGFloat)[self dd:@"duoNetworkIconScale" default:100] / 100.0;
             UIImage *tinted = [wifiImg imageWithTintColor:fg
                 renderingMode:UIImageRenderingModeAlwaysOriginal];
-            [tinted drawInRect:CGRectMake(x, midY - w / 2, w, w)];
+            UIColor *capWifi = [self elementColor:@"duoWifiColor" fallback:fg];
+            if ([self db:@"duoNetworkUseVpnColor" default:NO])
+                capWifi = [self vpnTinted:capWifi];
+            tinted = [wifiImg imageWithTintColor:capWifi
+                renderingMode:UIImageRenderingModeAlwaysOriginal];
+            [tinted drawInRect:CGRectMake(
+                x + (CGFloat)[self dd:@"duoCapsuleNetworkX" default:0],
+                midY - w / 2 + (CGFloat)[self dd:@"duoCapsuleNetworkY" default:0], w, w)];
         }
     } else if (self.combined && self.networkLabel.length &&
+               ![self db:@"duoCapsuleHideNetwork" default:NO] &&
                (self.showNetwork || self.expanded)) {
-        UIFont *font = [UIFont systemFontOfSize:H * 0.40
+        UIFont *font = [UIFont systemFontOfSize:H * 0.40 *
+            (CGFloat)[self dd:@"duoNetworkIconScale" default:100] / 100.0
                                          weight:UIFontWeightBold];
+        UIColor *netColor = [self elementColor:@"duoCellularColor" fallback:fg];
+        if ([self db:@"duoNetworkUseVpnColor" default:NO])
+            netColor = [self vpnTinted:netColor];
         NSDictionary *attrs = @{NSFontAttributeName: font,
-                                NSForegroundColorAttributeName: fg};
+                                NSForegroundColorAttributeName: netColor};
         CGSize size = [self.networkLabel sizeWithAttributes:attrs];
-        [self.networkLabel drawAtPoint:CGPointMake(x, midY - size.height / 2)
+        [self.networkLabel drawAtPoint:CGPointMake(
+            x + (CGFloat)[self dd:@"duoCapsuleNetworkX" default:0],
+            midY - size.height / 2 + (CGFloat)[self dd:@"duoCapsuleNetworkY" default:0])
                         withAttributes:attrs];
     }
 }
@@ -1330,6 +1523,8 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     BOOL _duoWasEnabled;
     BOOL _duoExpanded;
     NSTimer *_duoAnimTimer;
+    NSInteger _duoPrevState;
+    BOOL _duoWasVisible;
 }
 + (instancetype)shared {
     static RHController *c;
@@ -2431,6 +2626,9 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
         initWithTarget:self action:@selector(duoRingTapped)];
     [_duoView addGestureRecognizer:tap];
+    UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc]
+        initWithTarget:self action:@selector(duoRingLongPressed:)];
+    [_duoView addGestureRecognizer:press];
     _duoWindow.hidden = YES; // shown by updateDuoRing when enabled
 }
 
@@ -2556,7 +2754,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         shouldFade = YES;
     } else if (isString) {
         NSString *text = RHStringViewText(view);
-        if (RHIsNetworkLabel(text)) {
+        if ([[text uppercaseString] isEqualToString:@"VPN"] &&
+            RHBoolPref(@"duoHideVpn", NO)) {
+            shouldFade = YES;
+        } else if (RHIsNetworkLabel(text)) {
             if (visible) {
                 gRHDuoNetworkLabel =
                     [[text stringByTrimmingCharactersInSet:
@@ -2696,13 +2897,47 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)duoAnimTimerFired:(NSTimer *)timer {
-    // Breathing pulse while charging (v1.4.0).
-    CGFloat phase = (CGFloat)(0.5 + 0.5 * sin(CACurrentMediaTime() * 3.2));
-    CGFloat scale = 1.0 + phase * 0.07;
-    _duoView.transform = CGAffineTransformMakeScale(scale, scale);
-    _duoView.alpha = 0.78 + phase * 0.22;
+    _duoView.flowPhase = fmod(CACurrentMediaTime() * 0.45, 1.0);
+    [_duoView setNeedsDisplay];
+    if (RHPrefs.shared.duoChargeAnim && _duoView.charging) {
+        CGFloat phase = (CGFloat)(0.5 + 0.5 * sin(CACurrentMediaTime() * 3.2));
+        CGFloat scale = 1.0 + phase * 0.07;
+        _duoView.transform = CGAffineTransformMakeScale(scale, scale);
+        _duoView.alpha = 0.78 + phase * 0.22;
+    } else {
+        _duoView.transform = CGAffineTransformIdentity;
+        _duoView.alpha = 1.0;
+    }
 }
 
+- (void)duoRingLongPressed:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (!RHBoolPref(@"duoLongPressCompat", NO)) return;
+    _duoExpanded = !_duoExpanded;
+    [self updateDuoRing];
+}
+- (BOOL)duoVpnActive {
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) return NO;
+    BOOL found = NO;
+    for (struct ifaddrs *it = list; it; it = it->ifa_next) {
+        if (!it->ifa_name) continue;
+        NSString *name = @(it->ifa_name);
+        if ([name hasPrefix:@"utun"] || [name hasPrefix:@"ipsec"] ||
+            [name hasPrefix:@"ppp"] || [name hasPrefix:@"tap"] ||
+            [name hasPrefix:@"tun"]) { found = YES; break; }
+    }
+    if (list) freeifaddrs(list);
+    return found;
+}
+- (NSDictionary *)duoPrefsSnapshot {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    for (NSString *k in @[@"duoRing", @"duoStyle", @"duoCombined", @"duoSize", @"duoOffsetX", @"duoOffsetY", @"duoOrbitScale", @"duoOrbitOffsetX", @"duoOrbitOffsetY", @"duoCapsuleScale", @"duoCapsuleWidthAdj", @"duoCapsuleHeightAdj", @"duoCapsuleOffsetX", @"duoCapsuleOffsetY", @"duoCapsuleSpacing", @"duoCapsuleHideOutline", @"duoCapsuleHideNetwork", @"duoPercent", @"duoPercentPos", @"duoTopPercentScale", @"duoChargeFlow", @"duoAlwaysFlow", @"duoFlowColorMode", @"duoChargeAnim", @"duoLongPressCompat", @"duoTapExpand", @"duoClockFormat", @"duoDateFormat", @"duoLunarDisplay", @"duoContentText", @"duoTextAlignment", @"duoTextXOffset", @"duoTextFontWeight", @"duoTextFontScale", @"duoTextAutoFit", @"duoTextInverted", @"duoBatteryTrackTransparent", @"duoCellularInactiveTransparent", @"duoWifiInactiveTransparent", @"duoOutlineWidth", @"duoCustomColors", @"duoColorAdaptive", @"duoSystemColorCharging", @"duoColor", @"duoChargeColor", @"duoLowColor", @"duoWifiColor", @"duoCellularColor", @"duoSim1Color", @"duoSim2Color", @"duoShowDots", @"duoShowWifi", @"duoShowNetwork", @"duoSignalSim", @"duoNetworkIconScale", @"duoWifiStroke", @"duoOrbitNetworkX", @"duoOrbitNetworkY", @"duoCapsuleNetworkX", @"duoCapsuleNetworkY", @"duoHideVpn", @"duoVpnIndicator", @"duoVpnColor", @"duoVpnReverse", @"duoVpnKeepCellular", @"duoNetworkUseVpnColor", @"duoHideHome", @"duoHideLock", @"duoHideControlCenter", @"duoShowLock", @"duoUnlockAnim", @"duoCcAnim", @"duoRevealMode", @"duoIslandAvoid", @"duoIslandOverflow", @"duoNarrowKeepIcons", @"duoWifiOverride", @"duoWifiOverrideValue", @"duoCellOverride", @"duoCellOverrideValue", @"duo5GAOverride"]) {
+        id v = RHCopyPref(k);
+        if (v) d[k] = v;
+    }
+    return d;
+}
 - (void)updateDuoRing {
     RHPrefs *p = RHPrefs.shared;
     if (!_duoWindow) return;
@@ -2741,8 +2976,41 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             statusVisible = NO;
         }
     }
+    NSDictionary *snap = [self duoPrefsSnapshot];
+    _duoView.duoPrefs = snap;
+    RHDisplayState dstate = [self currentDisplayState];
+    BOOL hideHere = (dstate == RHDisplayStateHome &&
+                     RHBoolPref(@"duoHideHome", NO)) ||
+                    (dstate == RHDisplayStateLock &&
+                     (RHBoolPref(@"duoHideLock", NO) ||
+                      !RHBoolPref(@"duoShowLock", YES))) ||
+                    (_coverVisible && !_coverIsLockSession &&
+                     RHBoolPref(@"duoHideControlCenter", NO));
+    if (hideHere) statusVisible = NO;
+    BOOL wasVisible = _duoWasVisible;
     _duoWindow.hidden = !statusVisible;
-    if (!statusVisible) return;
+    _duoWasVisible = statusVisible;
+    if (!statusVisible) { _duoPrevState = dstate; return; }
+    // Return/reveal animations on lock->home and CC->back transitions.
+    BOOL returning = wasVisible == NO ||
+        (_duoPrevState == RHDisplayStateLock && dstate != RHDisplayStateLock);
+    if (returning && ((dstate != RHDisplayStateLock &&
+                       RHBoolPref(@"duoUnlockAnim", YES)) ||
+                      RHBoolPref(@"duoCcAnim", YES))) {
+        NSInteger mode = (NSInteger)RHDoublePref(@"duoRevealMode", 0);
+        _duoView.alpha = 0;
+        _duoView.transform = mode == 1
+            ? CGAffineTransformMakeScale(0.6, 0.6)
+            : CGAffineTransformMakeTranslation(18, 0);
+        [UIView animateWithDuration:0.38 delay:0
+            usingSpringWithDamping:0.82 initialSpringVelocity:0.4
+            options:UIViewAnimationOptionBeginFromCurrentState
+            animations:^{
+                self->_duoView.alpha = 1;
+                self->_duoView.transform = CGAffineTransformIdentity;
+            } completion:nil];
+    }
+    _duoPrevState = dstate;
     UIDevice *device = UIDevice.currentDevice;
     device.batteryMonitoringEnabled = YES;
     _duoView.batteryLevel = device.batteryLevel; // -1 unknown
@@ -2764,8 +3032,20 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                                         UIColor.systemRedColor);
     _duoWindow.tapEnabled = p.duoTapExpand;
     _duoView.userInteractionEnabled = p.duoTapExpand;
+    _duoView.vpnActive = [self duoVpnActive];
     _duoView.cellularBars = gRHDuoCellularBars;
     _duoView.cellularBars2 = gRHDuoCellularBars2;
+    NSInteger simSel = (NSInteger)RHDoublePref(@"duoSignalSim", 0);
+    if (simSel == 1) _duoView.cellularBars2 = -1;
+    else if (simSel == 2) {
+        _duoView.cellularBars = gRHDuoCellularBars2;
+        _duoView.cellularBars2 = -1;
+    }
+    if (RHBoolPref(@"duoCellOverride", NO)) {
+        NSInteger v = (NSInteger)RHClamp(RHDoublePref(@"duoCellOverrideValue", 4), 0, 4);
+        _duoView.cellularBars = v;
+        if (simSel == 0 && gRHDuoCellularBars2 >= 0) _duoView.cellularBars2 = v;
+    }
     if (gRHDuoWifiView) gRHDuoWifiPresent = RHViewSystemVisible(gRHDuoWifiView);
     if (gRHDuoCellularView && !RHViewSystemVisible(gRHDuoCellularView)) {
         gRHDuoCellularBars = -1; // e.g. airplane mode: hide dots
@@ -2780,9 +3060,14 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     BOOL wifi = [self duoWifiAssociated];
     _duoView.wifiConnected = wifi;
     _duoView.wifiBars = wifi ? gRHDuoWifiBars : -1; // -1: symbol only
+    if (wifi && RHBoolPref(@"duoWifiOverride", NO))
+        _duoView.wifiBars = (NSInteger)RHClamp(RHDoublePref(@"duoWifiOverrideValue", 3), 0, 3);
     if (!wifi) gRHDuoWifiBars = -1; // no stale Wi-Fi strength after disconnect
     _duoView.networkLabel = gRHDuoNetworkLabel ?:
                             [self duoNetworkLabelFromTelephony];
+    if (RHBoolPref(@"duo5GAOverride", NO) &&
+        [_duoView.networkLabel hasPrefix:@"5G"])
+        _duoView.networkLabel = @"5GA";
     if (![p.duoColor isEqualToString:@"system"]) {
         _duoView.foregroundColor =
             RHDuoNamedColor(p.duoColor, UIColor.whiteColor);
@@ -2796,22 +3081,59 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     // Geometry: 34pt base ring (reference proportion), right edge aligned with the native
     // battery item when captured, else a fixed top-right fallback.
     CGRect screen = UIScreen.mainScreen.bounds;
-    CGFloat D = 34.0 * (CGFloat)p.duoSize / 100.0;
+    CGFloat styleScale = p.duoStyle == 1
+        ? (CGFloat)RHDoublePref(@"duoCapsuleScale", 100)
+        : (CGFloat)RHDoublePref(@"duoOrbitScale", 100);
+    CGFloat D = 34.0 * (CGFloat)p.duoSize / 100.0 * styleScale / 100.0;
     if (_duoView.expanded) D *= 1.55; // tap-to-expand detail
     CGFloat ringW = p.duoStyle == 1 ? D * 1.9 : D;
     CGFloat ringH = p.duoStyle == 1 ? D * 0.66 : D;
+    if (p.duoStyle == 1) {
+        ringW = MAX(30, ringW + (CGFloat)RHDoublePref(@"duoCapsuleWidthAdj", 0));
+        ringH = MAX(14, MIN(ringW, ringH +
+            (CGFloat)RHDoublePref(@"duoCapsuleHeightAdj", 0)));
+    }
+    CGFloat styleOffX = p.duoStyle == 1
+        ? (CGFloat)RHDoublePref(@"duoCapsuleOffsetX", 0)
+        : (CGFloat)RHDoublePref(@"duoOrbitOffsetX", 0);
+    CGFloat styleOffY = p.duoStyle == 1
+        ? (CGFloat)RHDoublePref(@"duoCapsuleOffsetY", 0)
+        : (CGFloat)RHDoublePref(@"duoOrbitOffsetY", 0);
     CGFloat centerX, centerY;
     CGRect bf = gRHDuoBatteryFrame;
     if (!CGRectIsEmpty(bf) && bf.origin.x > screen.size.width * 0.4) {
         // v1.3.9: align ring right edge with the rightmost native
         // item (battery is normally rightmost; fall back to it).
         CGFloat rightEdge = MAX(CGRectGetMaxX(bf), gRHDuoRightEdge);
-        centerX = rightEdge - ringW / 2.0 + (CGFloat)p.duoOffsetX;
-        centerY = CGRectGetMidY(bf) + (CGFloat)p.duoOffsetY;
+        centerX = rightEdge - ringW / 2.0 + (CGFloat)p.duoOffsetX + styleOffX;
+        centerY = CGRectGetMidY(bf) + (CGFloat)p.duoOffsetY + styleOffY;
     } else {
-        centerX = screen.size.width - 16.0 - ringW / 2.0 + (CGFloat)p.duoOffsetX;
+        centerX = screen.size.width - 16.0 - ringW / 2.0 + (CGFloat)p.duoOffsetX + styleOffX;
         centerY = (screen.size.width > screen.size.height ? 20.0 : 30.0) +
-                  (CGFloat)p.duoOffsetY;
+                  (CGFloat)p.duoOffsetY + styleOffY;
+    }
+    if (RHBoolPref(@"duoIslandAvoid", YES)) {
+        CGRect island = [self dynamicIslandRect];
+        CGRect proposed = CGRectMake(centerX - ringW / 2, centerY - ringH / 2,
+                                     ringW, ringH);
+        if (!CGRectIsNull(island) && CGRectIntersectsRect(proposed, island)) {
+            NSInteger overflow = (NSInteger)RHDoublePref(@"duoIslandOverflow", 0);
+            if (overflow == 0) {
+                _duoWindow.hidden = YES;
+                _duoWasVisible = NO;
+                return;
+            }
+            // Narrow: shrink width to fit right of the island.
+            CGFloat avail = screen.size.width - CGRectGetMaxX(island) - 12;
+            CGFloat minW = RHBoolPref(@"duoNarrowKeepIcons", YES) ? D * 0.9 : D * 0.55;
+            if (avail < minW) {
+                _duoWindow.hidden = YES;
+                _duoWasVisible = NO;
+                return;
+            }
+            ringW = MIN(ringW, avail);
+            centerX = CGRectGetMaxX(island) + 6 + ringW / 2;
+        }
     }
     centerX = RHClamp(centerX, ringW / 2.0, screen.size.width - ringW / 2.0);
     centerY = RHClamp(centerY, ringH / 2.0, screen.size.height - ringH / 2.0);
@@ -2820,7 +3142,12 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                                 centerY - ringH / 2.0, ringW, ringH);
     [_duoView setNeedsDisplay];
     // Charge breathing animation timer (only while charging).
-    BOOL wantAnim = p.duoChargeAnim && _duoView.charging && statusVisible;
+    BOOL wantAnim = statusVisible &&
+        ((p.duoChargeAnim && _duoView.charging) ||
+         (RHBoolPref(@"duoChargeFlow", YES) && _duoView.charging) ||
+         RHBoolPref(@"duoAlwaysFlow", NO) ||
+         (p.duoStyle == 1 &&
+          [RHStringPref(@"duoContentText", @"") length] > 0));
     if (wantAnim && !_duoAnimTimer) {
         _duoAnimTimer = [NSTimer scheduledTimerWithTimeInterval:0.05
             target:self selector:@selector(duoAnimTimerFired:)
