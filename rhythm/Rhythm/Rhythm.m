@@ -1,10 +1,13 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
-// v1.3.1: Duo ring restyled to the reference look (thick ring, top
-// opening with the percentage nested in it, dual-row signal dots,
-// network label / Wi-Fi at the bottom, white remaining arc + grey
-// used arc). v1.3.0 added the ring replacing the native signal /
+// v1.3.2: Duo ring two-state layout per the reference shots —
+// Wi-Fi connected: percentage top, Wi-Fi symbol middle, dual-row
+// signal dots bottom; no Wi-Fi: percentage top, dots middle,
+// network label (5GA...) bottom. v1.3.1 restyled the ring to the
+// reference look (thick ring, top opening with the percentage
+// nested in it, white remaining arc + grey used arc). v1.3.0 added
+// the ring replacing the native signal /
 // Wi-Fi / battery / network status items (default off).
 // v1.2.8: full opacity again (simulation no longer dimmed under the
 // real view; final alpha comes only from the user's opacity setting),
@@ -695,10 +698,10 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @end
 
 // ---------------------------------------------------------------------------
-// Duo battery ring (v1.3.1 reference style): our own take on the Duo status
+// Duo battery ring (v1.3.2 two-state layout): our own take on the Duo status
 // ring — an open ring whose arc is the battery level, percentage
 // inside, Wi-Fi strength arcs or a 5G/4G label under it, and cellular
-// signal dots along the bottom. When enabled it replaces the native
+// signal dots. When enabled it replaces the native
 // signal / Wi-Fi / battery / network-label status items: those views
 // are hooked (layoutSubviews) to capture their bar counts, frame and
 // foreground color, then faded to alpha 0 (layout space kept, ring
@@ -739,10 +742,12 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     return self;
 }
 - (void)drawRect:(CGRect)rect {
-    // Reference style (v1.3.1): thick ring with a fixed opening at the
-    // top, battery percentage nested in the opening, dual-row signal
-    // dots in the middle, network label (or Wi-Fi symbol) at the
-    // bottom. Remaining charge is the white/colored arc starting at
+    // Reference style (v1.3.2): thick ring with a fixed opening at the
+    // top, battery percentage nested in the opening. Two layouts:
+    // Wi-Fi connected -> Wi-Fi symbol in the middle, dual-row signal
+    // dots at the bottom; no Wi-Fi -> dots in the middle, network
+    // label (5GA...) at the bottom. Remaining charge is the
+    // white/colored arc starting at
     // the top-left edge of the opening and running counter-clockwise
     // (left side first); the used portion continues as a grey arc to
     // the top-right edge. No background fill.
@@ -807,9 +812,16 @@ static UIColor *RHOutlineColor(double bgLuminance) {
                 top + D * 0.185 - bs / 2, bs, bs)];
         }
     }
-    // Signal dots, middle: two rows of 4 (dual SIM). Second row only
-    // when a second SIM's bars were actually captured; with a single
-    // SIM captured, one row centered between the two row positions.
+    // Two-state layout (v1.3.2, per the reference shots):
+    //   Wi-Fi connected: Wi-Fi symbol middle, signal dots bottom.
+    //   No Wi-Fi:        signal dots middle, network label bottom.
+    // Percentage stays nested in the top opening in both states.
+    // Switching is automatic: wifiConnected is refreshed on the
+    // update timer and drawRect re-runs, so no stale overlap.
+    BOOL wifi = self.wifiConnected;
+    // Signal dots: two rows of 4 (dual SIM). Second row only when a
+    // second SIM's bars were actually captured; with a single SIM
+    // captured, one row centered between the two row positions.
     // No mirrored/fake second row.
     if (self.cellularBars >= 0) {
         CGFloat spacing = D * 0.135;
@@ -819,7 +831,12 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         NSInteger rows = dual ? 2 : 1;
         for (NSInteger row = 0; row < rows; row++) {
             NSInteger bars = row == 0 ? self.cellularBars : self.cellularBars2;
-            CGFloat y = top + D * (dual ? (row == 0 ? 0.425 : 0.545) : 0.485);
+            // Wi-Fi state: dots move to the bottom (rows at
+            // 0.675/0.775, single row 0.725). No-Wi-Fi: middle
+            // (0.425/0.545, single row 0.485).
+            CGFloat frac = wifi ? (dual ? (row == 0 ? 0.675 : 0.775) : 0.725)
+                                : (dual ? (row == 0 ? 0.425 : 0.545) : 0.485);
+            CGFloat y = top + D * frac;
             for (NSInteger i = 0; i < 4; i++) {
                 UIColor *col = i < bars ? fg
                                : [fg colorWithAlphaComponent:0.32];
@@ -829,36 +846,40 @@ static UIColor *RHOutlineColor(double bgLuminance) {
             }
         }
     }
-    // Bottom: Wi-Fi symbol when connected (strength arcs when captured,
-    // plain symbol otherwise), else the network label (5GA/5G/4G...).
-    CGFloat bottomY = top + D * 0.745;
-    if (self.wifiConnected && self.wifiBars >= 0) {
-        CGFloat baseY = bottomY + D * 0.085;
-        for (NSInteger i = 0; i < 3; i++) {
-            CGFloat r = D * (0.060 + 0.052 * i);
-            UIBezierPath *fan = [UIBezierPath bezierPathWithArcCenter:
-                CGPointMake(c.x, baseY) radius:r
-                startAngle:-M_PI * 0.78 endAngle:-M_PI * 0.22 clockwise:YES];
-            fan.lineWidth = MAX(1.4, D * 0.052);
-            fan.lineCapStyle = kCGLineCapRound;
-            UIColor *col = i < self.wifiBars ? fg
-                           : [fg colorWithAlphaComponent:0.32];
-            [col setStroke];
-            [fan stroke];
-        }
-        [[fg colorWithAlphaComponent:self.wifiBars > 0 ? 1 : 0.32] setFill];
-        CGFloat dr = MAX(1.1, D * 0.036);
-        CGContextFillEllipseInRect(ctx, CGRectMake(c.x - dr, baseY - dr,
-                                                   dr * 2, dr * 2));
-    } else if (self.wifiConnected) {
-        UIImage *wifi = [UIImage systemImageNamed:@"wifi"];
-        if (wifi) {
-            CGFloat w = D * 0.36;
-            UIImage *tinted = [wifi imageWithTintColor:fg
-                renderingMode:UIImageRenderingModeAlwaysOriginal];
-            [tinted drawInRect:CGRectMake(c.x - w / 2, bottomY - w / 2, w, w)];
+    if (wifi) {
+        // Middle: Wi-Fi symbol (strength arcs when captured, plain
+        // symbol otherwise — never fake full strength).
+        CGFloat midY = top + D * 0.465;
+        if (self.wifiBars >= 0) {
+            CGFloat baseY = midY + D * 0.085;
+            for (NSInteger i = 0; i < 3; i++) {
+                CGFloat r = D * (0.060 + 0.052 * i);
+                UIBezierPath *fan = [UIBezierPath bezierPathWithArcCenter:
+                    CGPointMake(c.x, baseY) radius:r
+                    startAngle:-M_PI * 0.78 endAngle:-M_PI * 0.22 clockwise:YES];
+                fan.lineWidth = MAX(1.4, D * 0.052);
+                fan.lineCapStyle = kCGLineCapRound;
+                UIColor *col = i < self.wifiBars ? fg
+                               : [fg colorWithAlphaComponent:0.32];
+                [col setStroke];
+                [fan stroke];
+            }
+            [[fg colorWithAlphaComponent:self.wifiBars > 0 ? 1 : 0.32] setFill];
+            CGFloat dr = MAX(1.1, D * 0.036);
+            CGContextFillEllipseInRect(ctx, CGRectMake(c.x - dr, baseY - dr,
+                                                       dr * 2, dr * 2));
+        } else {
+            UIImage *wifiImg = [UIImage systemImageNamed:@"wifi"];
+            if (wifiImg) {
+                CGFloat w = D * 0.30;
+                UIImage *tinted = [wifiImg imageWithTintColor:fg
+                    renderingMode:UIImageRenderingModeAlwaysOriginal];
+                [tinted drawInRect:CGRectMake(c.x - w / 2, midY - w / 2, w, w)];
+            }
         }
     } else if (self.networkLabel.length) {
+        // Bottom: network label (5GA/5G/4G... captured value).
+        CGFloat bottomY = top + D * 0.745;
         UIFont *font = [UIFont systemFontOfSize:D * 0.235
                                          weight:UIFontWeightBold];
         NSDictionary *attrs = @{NSFontAttributeName: font,
@@ -1798,7 +1819,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     [_view setNeedsDisplay];
 }
 
-// --- Duo battery ring (v1.3.1) ---
+// --- Duo battery ring (v1.3.2) ---
 
 - (void)setupDuoWindow {
     CGRect screen = UIScreen.mainScreen.bounds;
