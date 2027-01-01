@@ -80,7 +80,6 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"opacity", @"sensitivity", @"mirror", @"showWhenPaused",
         @"draggable", @"displayScope",
         @"realAudio", @"adaptiveColor",
-        @"duoRing", @"duoSize", @"duoPercent", @"duoOffsetX",
     ];
 }
 
@@ -224,16 +223,8 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       titles:@[@"仅主屏幕", @"主屏幕 + 锁屏", @"始终显示"]
                       values:@[@0, @1, @2] default:@1],
         ]],
-        [RHSection section:@"Duo 星环"
-                    footer:@"开启后用电池星环替换原生信号、Wi-Fi、电池与网络标识（5G 等）：圆环弧长是电量，环内是百分比与 Wi-Fi 强度/网络标签，底部圆点是蜂窝信号。充电时圆环变绿，低电量变红，低电量模式变黄。关闭立即恢复原生标识。与律动互不干扰，可同时开启。"
-                      rows:@[
-            [RHRow switchRow:@"启用 Duo 星环" key:@"duoRing" default:NO],
-            [RHRow sliderRow:@"星环大小 %" key:@"duoSize" min:70 max:140 default:100 integer:NO],
-            [RHRow switchRow:@"显示电量百分比" key:@"duoPercent" default:YES],
-            [RHRow sliderRow:@"横向位置微调" key:@"duoOffsetX" min:-30 max:30 default:0 integer:NO],
-        ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.3.3 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底 · Duo 星环"
+                    footer:@"Rhythm 1.3.4 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],

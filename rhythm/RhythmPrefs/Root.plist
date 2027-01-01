@@ -522,80 +522,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Duo 星环</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.suifeng.rhythm/ReloadPrefs</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.suifeng.rhythm</string>
-			<key>key</key>
-			<string>duoRing</string>
-			<key>label</key>
-			<string>启用 Duo 星环</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.suifeng.rhythm/ReloadPrefs</string>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>default</key>
-			<integer>100</integer>
-			<key>defaults</key>
-			<string>com.suifeng.rhythm</string>
-			<key>key</key>
-			<string>duoSize</string>
-			<key>label</key>
-			<string>星环大小 %</string>
-			<key>max</key>
-			<integer>140</integer>
-			<key>min</key>
-			<integer>70</integer>
-			<key>showValue</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.suifeng.rhythm/ReloadPrefs</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.suifeng.rhythm</string>
-			<key>key</key>
-			<string>duoPercent</string>
-			<key>label</key>
-			<string>显示电量百分比</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.suifeng.rhythm/ReloadPrefs</string>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>default</key>
-			<integer>0</integer>
-			<key>defaults</key>
-			<string>com.suifeng.rhythm</string>
-			<key>key</key>
-			<string>duoOffsetX</string>
-			<key>label</key>
-			<string>横向位置微调</string>
-			<key>max</key>
-			<integer>30</integer>
-			<key>min</key>
-			<integer>-30</integer>
-			<key>showValue</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
 			<string>操作</string>
 		</dict>
 		<dict>
@@ -618,7 +544,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.3.3 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底 · Duo 星环</string>
+			<string>Rhythm 1.3.4 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
 			<key>label</key>
 			<string></string>
 		</dict>
