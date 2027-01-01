@@ -1,4 +1,7 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
+// v1.4.5: particle effects falling from the rhythm tops, 7 styles
+// (stardust / snow / sparks / bubbles / meteors / hearts / notes),
+// switch + style + density/size/speed sliders in the effects section.
 // v1.4.4: status-bar ring removed entirely (native status items are
 // back to system display); liquid-glass material for all 8 styles
 // (glass switch, default on, + glassIntensity slider).
@@ -81,6 +84,11 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) BOOL islandAvoid; // slide sideways around the Dynamic Island when overlapping
 @property (nonatomic) BOOL glass;        // liquid-glass material (default on)
 @property (nonatomic) double glassIntensity; // 0-100
+@property (nonatomic) BOOL particles;    // particle effects (default on)
+@property (nonatomic) NSInteger particlesStyle; // 0 stardust 1 snow 2 sparks 3 bubbles 4 meteors 5 hearts 6 notes
+@property (nonatomic) double particlesDensity; // 0-100
+@property (nonatomic) double particlesSize;    // 50-200 %
+@property (nonatomic) double particlesSpeed;   // 50-200 %
 + (instancetype)shared;
 - (void)reload;
 - (void)writePosX:(double)x posY:(double)y;
@@ -136,6 +144,11 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     _islandAvoid    = RHBoolPref(@"islandAvoid", YES);
     _glass          = RHBoolPref(@"glass", YES);
     _glassIntensity = RHClamp(RHDoublePref(@"glassIntensity", 70), 0, 100);
+    _particles      = RHBoolPref(@"particles", YES);
+    _particlesStyle = (NSInteger)RHClamp(RHDoublePref(@"particlesStyle", 0), 0, 6);
+    _particlesDensity = RHClamp(RHDoublePref(@"particlesDensity", 50), 0, 100);
+    _particlesSize  = RHClamp(RHDoublePref(@"particlesSize", 100), 50, 200);
+    _particlesSpeed = RHClamp(RHDoublePref(@"particlesSpeed", 100), 50, 200);
 }
 - (void)writePosX:(double)x posY:(double)y {
     _posX = RHClamp(x, 0, 100);
@@ -551,7 +564,7 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     CGContextRestoreGState(ctx);
 }
 
-// --- Liquid glass material (v1.4.4) ----------------------------------
+// --- Liquid glass material (v1.4.5) ----------------------------------
 // Simulated with gradients/strokes only (no per-frame background
 // blur): translucent hue-preserving fill, white top highlight,
 // inner glow, bottom refraction bright edge, red/cyan dispersion
@@ -847,6 +860,343 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 }
 @end
 
+
+// ---------------------------------------------------------------------------
+// Particle effects (v1.4.5): a touch-transparent sibling layer under
+// the rhythm view, extended downward so particles can fall 1-2x the
+// rhythm height. Same displayLink frame (controller calls
+// setNeedsDisplay in tick:), pooled particles capped at 120, no
+// extra timers. 7 styles: 0 stardust falling, 1 snow swaying,
+// 2 sparks bursting, 3 bubbles rising, 4 meteors streaking,
+// 5 hearts falling, 6 music notes falling. Density/size/speed
+// sliders apply to all; color follows the rhythm color.
+// ---------------------------------------------------------------------------
+
+@interface RHParticleView : UIView
+@property (nonatomic, strong) NSArray<NSNumber *> *levels;
+@property (nonatomic, strong) UIColor *primaryColor;
+@property (nonatomic, strong) UIColor *secondaryColor;
+@property (nonatomic) BOOL gradient;
+@property (nonatomic) BOOL rainbow;
+@property (nonatomic) double huePhase;
+@property (nonatomic) NSInteger style;
+@property (nonatomic) BOOL mirror;
+@property (nonatomic) BOOL adaptiveColor;
+@property (nonatomic) double bgLuminance;
+@property (nonatomic) BOOL glass;
+@property (nonatomic) BOOL particlesEnabled;
+@property (nonatomic) NSInteger particlesStyle;
+@property (nonatomic) double particlesDensity; // 0-100
+@property (nonatomic) double particlesSize;    // 50-200
+@property (nonatomic) double particlesSpeed;   // 50-200
+@property (nonatomic) BOOL playing;
+@property (nonatomic) CGFloat rhythmHeight;    // top portion = rhythm itself
+- (void)clearParticles;
+@end
+
+static double RHRand(void) { return (double)arc4random() / 4294967295.0; }
+
+@implementation RHParticleView {
+    NSMutableArray<NSMutableDictionary *> *_pool;
+    CFTimeInterval _lastTime;
+    double _spawnAcc;
+    NSInteger _lastStyle;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.opaque = NO;
+        self.userInteractionEnabled = NO;
+        _primaryColor = UIColor.whiteColor;
+        _secondaryColor = UIColor.systemPinkColor;
+        _levels = @[];
+        _bgLuminance = -1;
+        _particlesEnabled = YES;
+        _particlesDensity = 50;
+        _particlesSize = 100;
+        _particlesSpeed = 100;
+        _pool = [NSMutableArray array];
+        _lastStyle = -1;
+    }
+    return self;
+}
+- (void)clearParticles { [_pool removeAllObjects]; _spawnAcc = 0; }
+- (double)levelAt:(NSInteger)i count:(NSInteger)count {
+    NSInteger idx = i;
+    if (self.mirror && count > 1) {
+        NSInteger half = (count + 1) / 2;
+        idx = i < half ? i : (count - 1 - i);
+        idx = (NSInteger)llround((double)idx / MAX(1, half - 1) * (count - 1));
+    }
+    idx = MIN(MAX(idx, 0), (NSInteger)self.levels.count - 1);
+    return self.levels.count ? self.levels[idx].doubleValue : 0;
+}
+- (UIColor *)colorAtFrac:(double)frac {
+    UIColor *base;
+    if (self.rainbow) {
+        double hue = frac + self.huePhase;
+        hue -= floor(hue);
+        base = [UIColor colorWithHue:hue saturation:0.85 brightness:1.0 alpha:1];
+    } else if (!self.gradient) {
+        base = self.primaryColor;
+    } else {
+        CGFloat r1, g1, b1, a1, r2, g2, b2, a2;
+        if (![self.primaryColor getRed:&r1 green:&g1 blue:&b1 alpha:&a1] ||
+            ![self.secondaryColor getRed:&r2 green:&g2 blue:&b2 alpha:&a2]) {
+            base = self.primaryColor;
+        } else {
+            double f = RHClamp(frac, 0, 1);
+            base = [UIColor colorWithRed:r1 + (r2 - r1) * f
+                                   green:g1 + (g2 - g1) * f
+                                    blue:b1 + (b2 - b1) * f alpha:1];
+        }
+    }
+    return self.adaptiveColor ? RHAdaptColor(base, self.bgLuminance) : base;
+}
+// Top point of one rhythm element (spawn origin), per style geometry.
+- (CGPoint)topPointForIndex:(NSInteger)i count:(NSInteger)count
+                      width:(CGFloat)w height:(CGFloat)h level:(double)level {
+    if (self.style == 3) { // ring: outer tip
+        CGPoint center = CGPointMake(w / 2, h / 2);
+        CGFloat maxR = MIN(w, h) / 2;
+        CGFloat r2 = maxR * 0.45 + MAX(2.0, (CGFloat)level * maxR * 0.52);
+        CGFloat angle = (CGFloat)(i / (double)count * 2 * M_PI - M_PI_2);
+        return CGPointMake(center.x + cos(angle) * r2, center.y + sin(angle) * r2);
+    }
+    if (self.style == 1 || self.style == 4) { // wave / line contour
+        CGFloat x = count > 1 ? w * i / (count - 1) : w / 2;
+        return CGPointMake(x, h - (CGFloat)level * (h - 4) - 2);
+    }
+    CGFloat slot = w / count;
+    CGFloat cx = slot * i + slot / 2;
+    if (self.style == 6 || self.style == 7) { // capsule / diffusion: centered
+        CGFloat fh = MAX(3.0, (CGFloat)level * (h - 2));
+        return CGPointMake(cx, (h - fh) / 2);
+    }
+    if (self.style == 2) { // dots
+        CGFloat r = MAX(1.5, slot * 0.32 * (0.35 + 0.65 * level));
+        return CGPointMake(cx, h - (CGFloat)level * (h - r * 2) - r * 2);
+    }
+    // bars / blocks
+    return CGPointMake(cx, h - MAX(2.0, (CGFloat)level * h));
+}
+- (void)spawnOneWidth:(CGFloat)w height:(CGFloat)h energy:(double)energy {
+    NSInteger count = (NSInteger)self.levels.count;
+    if (!count) return;
+    // Favour loud columns: best of 3 random picks (drum hits shed more).
+    NSInteger best = 0; double bestLevel = -1;
+    for (int t = 0; t < 3; t++) {
+        NSInteger i = (NSInteger)(RHRand() * count) % count;
+        double lv = [self levelAt:i count:count];
+        if (lv > bestLevel) { bestLevel = lv; best = i; }
+    }
+    double frac = count > 1 ? (double)best / (double)(count - 1) : 0.5;
+    if (self.style == 7) frac = fabs(frac - 0.5) * 2.0;
+    CGPoint top = [self topPointForIndex:best count:count width:w height:h level:bestLevel];
+    double speedK = RHClamp(self.particlesSpeed, 50, 200) / 100.0;
+    double sizeK = RHClamp(self.particlesSize, 50, 200) / 100.0;
+    double x = top.x, y = top.y, vx = (RHRand() - 0.5) * 16, vy = 10 + RHRand() * 25;
+    double size = (1.6 + RHRand() * 2.2 + bestLevel * 1.6) * sizeK;
+    double life = (1.5 + RHRand() * 1.1) / speedK;
+    switch (self.particlesStyle) {
+        case 1: // snow: slow sway fall, bigger flakes
+            vy = (16 + RHRand() * 22) * speedK;
+            size = (2.2 + RHRand() * 3.0) * sizeK;
+            life = (2.4 + RHRand() * 1.6) / speedK;
+            break;
+        case 2: // sparks: burst outward/up, fast gravity, short life
+            vx = (RHRand() - 0.5) * 190;
+            vy = -(20 + RHRand() * 80);
+            size = (1.2 + RHRand() * 1.6) * sizeK;
+            life = (0.55 + RHRand() * 0.6) / speedK;
+            break;
+        case 3: // bubbles: rise from rhythm bottom, grow as they go
+            y = h - RHRand() * 6;
+            vy = -(26 + RHRand() * 34) * speedK;
+            size = (3.0 + RHRand() * 4.5) * sizeK;
+            life = (1.8 + RHRand() * 1.2) / speedK;
+            break;
+        case 4: // meteors: diagonal streaks from above the rhythm
+            x = RHRand() * (w + 80);
+            y = -6 - RHRand() * 20;
+            vx = -(130 + RHRand() * 110) * speedK;
+            vy = (170 + RHRand() * 110) * speedK;
+            size = (1.8 + RHRand() * 1.8) * sizeK;
+            life = (0.8 + RHRand() * 0.5) / speedK;
+            break;
+        case 5: // hearts: gentle rotating fall
+            vy = (22 + RHRand() * 26) * speedK;
+            size = (4.5 + RHRand() * 4.0) * sizeK;
+            life = (2.0 + RHRand() * 1.2) / speedK;
+            break;
+        case 6: // notes: gentle rotating fall
+            vy = (20 + RHRand() * 24) * speedK;
+            size = (7.0 + RHRand() * 6.0) * sizeK;
+            life = (2.0 + RHRand() * 1.2) / speedK;
+            break;
+        default: // stardust
+            vy = (10 + RHRand() * 25) * speedK;
+            break;
+    }
+    [_pool addObject:[@{
+        @"x": @(x), @"y": @(y), @"vx": @(vx), @"vy": @(vy),
+        @"age": @0, @"life": @(life), @"size": @(size), @"frac": @(frac),
+        @"bright": @(0.55 + 0.45 * MAX(bestLevel, energy)),
+        @"phase": @(RHRand() * 6.283), @"rot": @((RHRand() - 0.5) * 0.8),
+        @"vr": @((RHRand() - 0.5) * 2.4),
+    } mutableCopy]];
+}
+- (void)drawRect:(CGRect)rect {
+    if (!self.particlesEnabled) { [self clearParticles]; return; }
+    if (_lastStyle != self.particlesStyle) { // style switch: fresh field
+        _lastStyle = self.particlesStyle;
+        [self clearParticles];
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    double dt = _lastTime ? MIN(0.05, MAX(0.0, now - _lastTime)) : 0.016;
+    _lastTime = now;
+    CGFloat w = rect.size.width;
+    CGFloat h = self.rhythmHeight > 0 ? self.rhythmHeight : rect.size.height;
+    double speedK = RHClamp(self.particlesSpeed, 50, 200) / 100.0;
+    // Spawn while playing; rate scales with density and energy.
+    if (self.playing && self.levels.count) {
+        double peak = 0, sum = 0;
+        for (NSNumber *n in self.levels) { peak = MAX(peak, n.doubleValue); sum += n.doubleValue; }
+        double energy = RHClamp(0.6 * peak + 0.4 * sum / self.levels.count, 0, 1);
+        double rate = (self.particlesDensity / 100.0) * (14 + energy * 76);
+        if (self.particlesStyle == 4) rate *= 0.45; // meteors stay sparse
+        if (self.particlesStyle == 5 || self.particlesStyle == 6) rate *= 0.6;
+        _spawnAcc += dt * rate;
+        while (_spawnAcc >= 1.0) {
+            _spawnAcc -= 1.0;
+            if (_pool.count < 120) [self spawnOneWidth:w height:h energy:energy];
+        }
+    }
+    if (!_pool.count) return;
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    double gravity = 0, sway = 0;
+    switch (self.particlesStyle) {
+        case 1: gravity = 14; sway = 26; break;    // snow drifts
+        case 2: gravity = 430; sway = 0; break;    // sparks plummet
+        case 3: gravity = -14; sway = 18; break;   // bubbles accelerate up
+        case 4: gravity = 60; sway = 0; break;     // meteors mostly ballistic
+        case 5: case 6: gravity = 26; sway = 20; break;
+        default: gravity = 190; sway = 9; break;   // stardust
+    }
+    NSMutableArray *dead = [NSMutableArray array];
+    for (NSMutableDictionary *pt in _pool) {
+        double age = [pt[@"age"] doubleValue] + dt;
+        double life = [pt[@"life"] doubleValue];
+        double vx = [pt[@"vx"] doubleValue];
+        double vy = [pt[@"vy"] doubleValue] + gravity * speedK * dt;
+        if (self.particlesStyle == 1) vy = MIN(vy, 52 * speedK); // snow terminal
+        double x = [pt[@"x"] doubleValue] + vx * dt +
+                   sin(age * 2.6 + [pt[@"phase"] doubleValue]) * sway * dt;
+        double y = [pt[@"y"] doubleValue] + vy * dt;
+        double rot = [pt[@"rot"] doubleValue] + [pt[@"vr"] doubleValue] * dt;
+        pt[@"age"] = @(age); pt[@"x"] = @(x); pt[@"y"] = @(y);
+        pt[@"vy"] = @(vy); pt[@"rot"] = @(rot);
+        if (age >= life || y > rect.size.height + 14 || y < -h - 30 ||
+            x < -90 || x > w + 90) {
+            [dead addObject:pt];
+            continue;
+        }
+        double fade = sin(M_PI * RHClamp(age / life, 0, 1));
+        double alpha = fade * [pt[@"bright"] doubleValue];
+        if (alpha <= 0.01) continue;
+        double size = [pt[@"size"] doubleValue];
+        UIColor *col = [self colorAtFrac:[pt[@"frac"] doubleValue]];
+        if (self.particlesStyle == 1) // snow: white with a hint of rhythm color
+            col = [UIColor colorWithWhite:1 alpha:1];
+        if (self.particlesStyle == 5) { // hearts: pink unless a color is set
+            CGFloat r, g, b, a;
+            if ([col getRed:&r green:&g blue:&b alpha:&a] && r > 0.9 && g > 0.9 && b > 0.9)
+                col = UIColor.systemPinkColor;
+        }
+        CGContextSaveGState(ctx);
+        if (self.particlesStyle == 2 || self.particlesStyle == 4) {
+            // Trail opposite the velocity (sparks short, meteors long).
+            double trail = self.particlesStyle == 4 ? 0.16 : 0.045;
+            CGContextSetLineCap(ctx, kCGLineCapRound);
+            [[col colorWithAlphaComponent:alpha * 0.55] setStroke];
+            CGContextSetLineWidth(ctx, MAX(1.0, size * 0.8));
+            CGContextBeginPath(ctx);
+            CGContextMoveToPoint(ctx, x - vx * trail, y - vy * trail);
+            CGContextAddLineToPoint(ctx, x, y);
+            CGContextStrokePath(ctx);
+            [[col colorWithAlphaComponent:alpha] setFill];
+            CGContextFillEllipseInRect(ctx, CGRectMake(x - size / 2, y - size / 2, size, size));
+        } else if (self.particlesStyle == 3) {
+            // Bubble: grows while rising, glassy ring + highlight, pops at end.
+            double grow = 0.7 + 0.6 * (age / life);
+            double r = size * grow;
+            [[col colorWithAlphaComponent:alpha * 0.16] setFill];
+            CGContextFillEllipseInRect(ctx, CGRectMake(x - r, y - r, r * 2, r * 2));
+            [[col colorWithAlphaComponent:alpha * 0.85] setStroke];
+            CGContextSetLineWidth(ctx, 1.2);
+            CGContextStrokeEllipseInRect(ctx, CGRectMake(x - r, y - r, r * 2, r * 2));
+            [[UIColor colorWithWhite:1 alpha:alpha * 0.9] setFill];
+            CGContextFillEllipseInRect(ctx, CGRectMake(x - r * 0.55, y - r * 0.62,
+                                                       r * 0.36, r * 0.36));
+        } else if (self.particlesStyle == 5) {
+            // Heart path, rotated.
+            CGContextTranslateCTM(ctx, x, y);
+            CGContextRotateCTM(ctx, rot);
+            double s = size / 10.0;
+            UIBezierPath *heart = [UIBezierPath bezierPath];
+            [heart moveToPoint:CGPointMake(0, 3.2 * s)];
+            [heart addCurveToPoint:CGPointMake(-5.2 * s, -1.4 * s)
+                     controlPoint1:CGPointMake(-2.6 * s, 0.6 * s)
+                     controlPoint2:CGPointMake(-5.2 * s, 0.4 * s)];
+            [heart addCurveToPoint:CGPointMake(0, -3.4 * s)
+                     controlPoint1:CGPointMake(-5.2 * s, -4.2 * s)
+                     controlPoint2:CGPointMake(-1.8 * s, -4.6 * s)];
+            [heart addCurveToPoint:CGPointMake(5.2 * s, -1.4 * s)
+                     controlPoint1:CGPointMake(1.8 * s, -4.6 * s)
+                     controlPoint2:CGPointMake(5.2 * s, -4.2 * s)];
+            [heart addCurveToPoint:CGPointMake(0, 3.2 * s)
+                     controlPoint1:CGPointMake(5.2 * s, 0.4 * s)
+                     controlPoint2:CGPointMake(2.6 * s, 0.6 * s)];
+            [heart closePath];
+            [[col colorWithAlphaComponent:alpha] setFill];
+            [heart fill];
+            if (self.glass) {
+                [[UIColor colorWithWhite:1 alpha:alpha * 0.55] setFill];
+                CGContextFillEllipseInRect(ctx, CGRectMake(-2.6 * s, -3.4 * s,
+                                                           2.0 * s, 1.4 * s));
+            }
+        } else if (self.particlesStyle == 6) {
+            // Music note glyph, rotated.
+            CGContextTranslateCTM(ctx, x, y);
+            CGContextRotateCTM(ctx, rot);
+            NSString *glyph = @"♪";
+            NSDictionary *attrs = @{
+                NSFontAttributeName: [UIFont systemFontOfSize:size * 1.7],
+                NSForegroundColorAttributeName: [col colorWithAlphaComponent:alpha],
+            };
+            CGSize gs = [glyph sizeWithAttributes:attrs];
+            [glyph drawAtPoint:CGPointMake(-gs.width / 2, -gs.height / 2)
+                withAttributes:attrs];
+        } else {
+            // Stardust / snow: glow halo + core (+ glass highlight).
+            double r = size / 2;
+            [[col colorWithAlphaComponent:alpha * 0.18] setFill];
+            CGContextFillEllipseInRect(ctx, CGRectMake(x - r * 2.6, y - r * 2.6,
+                                                       r * 5.2, r * 5.2));
+            [[col colorWithAlphaComponent:alpha] setFill];
+            CGContextFillEllipseInRect(ctx, CGRectMake(x - r, y - r, r * 2, r * 2));
+            if (self.glass || self.particlesStyle == 1) {
+                [[UIColor colorWithWhite:1 alpha:alpha * 0.85] setFill];
+                CGContextFillEllipseInRect(ctx, CGRectMake(x - r * 0.45, y - r * 0.55,
+                                                           r * 0.7, r * 0.7));
+            }
+        }
+        CGContextRestoreGState(ctx);
+    }
+    [_pool removeObjectsInArray:dead];
+}
+@end
+
 // ---------------------------------------------------------------------------
 // Overlay window with touch passthrough: only touches that land on the
 // rhythm view itself are captured (for direct dragging on the home
@@ -967,6 +1317,7 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
 @implementation RHController {
     RHWindow *_window;
     RHView *_view;
+    RHParticleView *_particleView;
     id _mshfConfig;        // MSHFConfig (libmitsuha6), if installed
     UIView *_mshfView;     // its real-audio view, embedded when active
     BOOL _mshfProbed;
@@ -1325,6 +1676,9 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     vc.view.userInteractionEnabled = YES;
     _window.rootViewController = vc;
 
+    _particleView = [[RHParticleView alloc] initWithFrame:CGRectZero];
+    _particleView.userInteractionEnabled = NO; // touches pass through
+    [vc.view addSubview:_particleView];
     _view = [[RHView alloc] initWithFrame:CGRectZero];
     _view.userInteractionEnabled = YES;
     [vc.view addSubview:_view];
@@ -1842,6 +2196,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     double lum = p.adaptiveColor ? [self sampleBackgroundLuminance] : -1;
     _view.adaptiveColor = p.adaptiveColor;
     _view.bgLuminance = lum;
+    _particleView.adaptiveColor = p.adaptiveColor;
+    _particleView.bgLuminance = lum;
     if (_mshfView) {
         // v1.3.5: no layer shadow on the real view — a black/white
         // halo around its wide bars read as grey columns.
@@ -2063,13 +2419,25 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
              usingSpringWithDamping:0.86 initialSpringVelocity:0.4
                             options:UIViewAnimationOptionBeginFromCurrentState |
                                     UIViewAnimationOptionAllowUserInteraction
-                         animations:^{ self->_view.frame = frame; }
+                         animations:^{ self->_view.frame = frame; [self syncParticleFrame]; }
                          completion:nil];
     } else {
         _view.frame = frame;
+        [self syncParticleFrame];
     }
     _islandOffsetX = target;
     _bgSampleTime = 0; // background changed under the rhythm; resample
+}
+// Particle layer follows the rhythm frame, extended downward by
+// 1.4x the rhythm height for the fall zone (bubbles use the top
+// part). hitTest only ever claims _view, so the extension never
+// blocks home-screen touches.
+- (void)syncParticleFrame {
+    if (!_particleView || !_view) return;
+    CGRect f = _view.frame;
+    f.size.height += f.size.height * 1.4;
+    _particleView.frame = f;
+    _particleView.rhythmHeight = _view.frame.size.height;
 }
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
@@ -2087,6 +2455,19 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.alpha = (CGFloat)p.opacity / 100.0;
     _view.glass = p.glass;
     _view.glassIntensity = p.glassIntensity;
+    _particleView.style = p.style;
+    _particleView.mirror = p.mirror;
+    _particleView.rainbow = _view.rainbow;
+    _particleView.gradient = _view.gradient;
+    _particleView.alpha = _view.alpha;
+    _particleView.glass = p.glass;
+    _particleView.particlesEnabled = p.particles;
+    _particleView.particlesStyle = p.particlesStyle;
+    _particleView.particlesDensity = p.particlesDensity;
+    _particleView.particlesSize = p.particlesSize;
+    _particleView.particlesSpeed = p.particlesSpeed;
+    if (!p.particles) [_particleView clearParticles];
+    [self syncParticleFrame];
     [self probeRealAudio];
     if (!p.realAudio) {
         [self writeRealStatus:@"真实音频开关已关（模拟中）"];
@@ -2154,6 +2535,12 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.secondaryColor = [UIColor colorWithRed:p.color2R / 255.0 green:p.color2G / 255.0
                                             blue:p.color2B / 255.0 alpha:1];
     [_view setNeedsDisplay];
+    _particleView.levels = _view.levels;
+    _particleView.huePhase = _view.huePhase;
+    _particleView.primaryColor = _view.primaryColor;
+    _particleView.secondaryColor = _view.secondaryColor;
+    _particleView.playing = _provider.playing;
+    [_particleView setNeedsDisplay];
     if (link.timestamp - _lastIslandCheck > 0.06) {
         _lastIslandCheck = link.timestamp;
         [self updateIslandAvoidanceAnimated:YES];
@@ -2176,6 +2563,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     CGPoint translation = [pan translationInView:_window];
     _view.center = CGPointMake(_view.center.x + translation.x,
                                _view.center.y + translation.y);
+    [self syncParticleFrame];
     [pan setTranslation:CGPointZero inView:_window];
     if (pan.state == UIGestureRecognizerStateEnded ||
         pan.state == UIGestureRecognizerStateCancelled) {
