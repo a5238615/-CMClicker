@@ -1,10 +1,12 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
-// v1.3.6: Dynamic Island avoidance (islandAvoid, default on): when
-// the rhythm frame overlaps the island, it slides below it with a
-// spring and returns when the island shrinks; saved posX/posY are
-// never changed by avoidance.
+// v1.3.7: Dynamic Island avoidance is horizontal: when the rhythm
+// frame overlaps the island, it slides sideways to the nearer side
+// of the island (vertical position unchanged) and returns when the
+// island shrinks; saved posX/posY are never changed by avoidance.
+// v1.3.6: Dynamic Island avoidance (islandAvoid, default on),
+// originally sliding below the island.
 // v1.3.5: grey columns were the Mitsuha real view (8 wide static
 // bars shown while paused / without audio data); it now shows only
 // while playing with confirmed motion, simulation carries the rest.
@@ -70,7 +72,7 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) NSInteger displayScope; // 0 home only, 1 home+lock, 2 always
 @property (nonatomic) BOOL realAudio; // use libmitsuha6 real audio when available
 @property (nonatomic) BOOL adaptiveColor; // keep color contrasting with background
-@property (nonatomic) BOOL islandAvoid; // slide below the Dynamic Island when overlapping
+@property (nonatomic) BOOL islandAvoid; // slide sideways around the Dynamic Island when overlapping
 + (instancetype)shared;
 - (void)reload;
 - (void)writePosX:(double)x posY:(double)y;
@@ -808,9 +810,10 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     CGRect _bgSampleFrame;
     NSInteger _bgSampleState;
     CGRect _baseFrame;          // user-set frame (posX/posY), no avoidance
-    CGFloat _islandOffsetY;     // current temporary avoidance offset
-    CGFloat _islandTargetY;     // last animated avoidance target
+    CGFloat _islandOffsetX;     // current temporary horizontal avoidance offset
+    CGFloat _islandTargetX;     // last animated avoidance target
     BOOL _islandAvoiding;       // hysteresis state
+    NSInteger _islandSide;      // sticky side while avoiding: -1 left, +1 right, 0 none
     BOOL _dragging;
     CFTimeInterval _lastIslandCheck;
 }
@@ -1551,14 +1554,20 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 
 // ---------------------------------------------------------------------------
-// Dynamic Island avoidance (v1.3.6)
+// Dynamic Island avoidance (v1.3.6, horizontal since v1.3.7)
 //
 // The user-set position (posX/posY -> _baseFrame) is the baseline.
-// When that frame overlaps the Dynamic Island, the view is offset
-// straight down to just below the island with a spring animation;
-// when the island shrinks back (or avoidance is switched off) it
-// returns. The offset is temporary only — saved posX/posY never
-// change, and dragging pauses avoidance (release re-evaluates).
+// When that frame overlaps the Dynamic Island, the view slides
+// horizontally to the nearer side of the island (rhythm center
+// left of the island center goes left, right goes right, dead
+// center picks the roomier side), keeping an 8pt gap and its
+// vertical position; as the island expands it keeps following
+// sideways, and when the island shrinks back (or avoidance is
+// switched off) it returns. A rhythm too wide to fit beside the
+// island docks against the screen edge, as far from the island
+// as the screen allows, never sliding off-screen. The offset is
+// temporary only — saved posX/posY never change, and dragging
+// pauses avoidance (release re-evaluates).
 //
 // Island rect detection: scan SpringBoard's windows for the system
 // aperture window (SBSystemApertureWindow) and take the union of
@@ -1658,40 +1667,96 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 - (void)updateIslandAvoidanceAnimated:(BOOL)animated {
     if (!_view || CGRectIsEmpty(_baseFrame)) return;
     RHPrefs *p = RHPrefs.shared;
+    CGRect screen = UIScreen.mainScreen.bounds;
     CGFloat target = 0;
     if (p.islandAvoid && p.enabled && !_dragging) {
         // Only bother when the baseline is anywhere near the island.
         if (_baseFrame.origin.y < 280 || _islandAvoiding) {
             CGRect island = [self dynamicIslandRect];
             if (!CGRectIsNull(island) && !CGRectIsEmpty(island)) {
-                BOOL xOverlap = CGRectGetMaxX(_baseFrame) > CGRectGetMinX(island) + 4 &&
-                                CGRectGetMinX(_baseFrame) < CGRectGetMaxX(island) - 4;
-                // Offset that puts the rhythm top 8pt below the island.
-                CGFloat needed = CGRectGetMaxY(island) + 8 - _baseFrame.origin.y;
-                if (xOverlap) {
-                    if (!_islandAvoiding && needed > 2) _islandAvoiding = YES;
-                    if (_islandAvoiding && needed <= -6) _islandAvoiding = NO;
-                    if (_islandAvoiding) target = MAX(needed, 0);
+                BOOL yOverlap = CGRectGetMaxY(_baseFrame) > CGRectGetMinY(island) + 4 &&
+                                CGRectGetMinY(_baseFrame) < CGRectGetMaxY(island) - 4;
+                // Horizontal intrusion of the baseline into the island.
+                CGFloat overlapW = MIN(CGRectGetMaxX(_baseFrame), CGRectGetMaxX(island)) -
+                                   MAX(CGRectGetMinX(_baseFrame), CGRectGetMinX(island));
+                // Clearance when already beside the island.
+                CGFloat clearance = MAX(CGRectGetMinX(island) - CGRectGetMaxX(_baseFrame),
+                                        CGRectGetMinX(_baseFrame) - CGRectGetMaxX(island));
+                if (yOverlap) {
+                    if (!_islandAvoiding && overlapW > 2) _islandAvoiding = YES;
+                    if (_islandAvoiding && clearance >= 6) {
+                        _islandAvoiding = NO;
+                        _islandSide = 0;
+                    }
+                    if (_islandAvoiding) {
+                        CGFloat w = _baseFrame.size.width;
+                        // Docked origins on each side, 8pt clear of
+                        // the island, clamped onto the screen (a
+                        // too-wide rhythm docks at the edge).
+                        CGFloat maxOriginX = MAX(0, screen.size.width - w);
+                        CGFloat leftOrigin = MIN(MAX(CGRectGetMinX(island) - 8 - w, 0),
+                                                 maxOriginX);
+                        CGFloat rightOrigin = MIN(MAX(CGRectGetMaxX(island) + 8, 0),
+                                                  maxOriginX);
+                        CGFloat leftOffset = leftOrigin - _baseFrame.origin.x;
+                        CGFloat rightOffset = rightOrigin - _baseFrame.origin.x;
+                        // Remaining overlap with the island per side.
+                        CGFloat leftOverlap = MIN(leftOrigin + w, CGRectGetMaxX(island)) -
+                                              MAX(leftOrigin, CGRectGetMinX(island));
+                        CGFloat rightOverlap = MIN(rightOrigin + w, CGRectGetMaxX(island)) -
+                                               MAX(rightOrigin, CGRectGetMinX(island));
+                        // Preferred side: by center, dead center
+                        // picks the roomier side. Sticky while
+                        // avoiding so a shifting island cannot
+                        // flip the rhythm back and forth.
+                        NSInteger side = _islandSide;
+                        if (side == 0) {
+                            CGFloat dc = CGRectGetMidX(_baseFrame) - CGRectGetMidX(island);
+                            if (dc < -1) side = -1;
+                            else if (dc > 1) side = 1;
+                            else side = (CGRectGetMinX(island) >=
+                                         screen.size.width - CGRectGetMaxX(island)) ? -1 : 1;
+                        }
+                        // If the preferred side cannot clear the
+                        // island but the other side can, switch.
+                        // If neither can (too wide), take the side
+                        // with less remaining overlap.
+                        CGFloat prefOverlap = side < 0 ? leftOverlap : rightOverlap;
+                        CGFloat otherOverlap = side < 0 ? rightOverlap : leftOverlap;
+                        if (prefOverlap > 0 && otherOverlap <= 0) {
+                            side = -side;
+                        } else if (prefOverlap > 0 && otherOverlap > 0 &&
+                                   otherOverlap < prefOverlap - 1) {
+                            side = -side;
+                        }
+                        _islandSide = side;
+                        target = side < 0 ? leftOffset : rightOffset;
+                    }
                 } else {
                     _islandAvoiding = NO;
+                    _islandSide = 0;
                 }
             } else {
                 _islandAvoiding = NO;
+                _islandSide = 0;
             }
         } else {
             _islandAvoiding = NO;
+            _islandSide = 0;
         }
     } else {
         _islandAvoiding = NO;
+        _islandSide = 0;
     }
-    // Never push the rhythm off the bottom of the screen.
-    CGRect screen = UIScreen.mainScreen.bounds;
-    CGFloat maxOffset = MAX(0, screen.size.height - 10 - CGRectGetMaxY(_baseFrame));
-    target = MIN(target, maxOffset);
-    if (fabs(target - _islandTargetY) < 1 && fabs(target - _islandOffsetY) < 1) return;
-    _islandTargetY = target;
+    // Never slide the rhythm off either edge of the screen.
+    CGFloat minOffset = -_baseFrame.origin.x;
+    CGFloat maxOffset = screen.size.width - CGRectGetMaxX(_baseFrame);
+    if (maxOffset < minOffset) maxOffset = minOffset;
+    target = MIN(MAX(target, minOffset), maxOffset);
+    if (fabs(target - _islandTargetX) < 1 && fabs(target - _islandOffsetX) < 1) return;
+    _islandTargetX = target;
     CGRect frame = _baseFrame;
-    frame.origin.y += target;
+    frame.origin.x += target;
     if (animated && !_window.hidden) {
         [UIView animateWithDuration:0.32 delay:0
              usingSpringWithDamping:0.86 initialSpringVelocity:0.4
@@ -1702,10 +1767,9 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     } else {
         _view.frame = frame;
     }
-    _islandOffsetY = target;
+    _islandOffsetX = target;
     _bgSampleTime = 0; // background changed under the rhythm; resample
 }
-
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
     CGRect screen = UIScreen.mainScreen.bounds;
@@ -1714,7 +1778,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     CGFloat cx = screen.size.width * (CGFloat)p.posX / 100.0;
     CGFloat cy = screen.size.height * (CGFloat)p.posY / 100.0;
     _baseFrame = CGRectMake(cx - w / 2, cy - h / 2, w, h);
-    _view.frame = CGRectOffset(_baseFrame, 0, _islandOffsetY);
+    _view.frame = CGRectOffset(_baseFrame, _islandOffsetX, 0);
     _view.style = p.style;
     _view.mirror = p.mirror;
     _view.rainbow = [p.color isEqualToString:@"rainbow"];
@@ -1814,10 +1878,11 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         pan.state == UIGestureRecognizerStateCancelled) {
         _dragging = NO;
         CGRect screen = UIScreen.mainScreen.bounds;
-        double x = _view.center.x / screen.size.width * 100.0;
         // Save the baseline position: subtract the temporary
-        // avoidance offset so repeated drags cannot drift downward.
-        double y = (_view.center.y - _islandOffsetY) / screen.size.height * 100.0;
+        // horizontal avoidance offset so repeated drags cannot
+        // drift sideways.
+        double x = (_view.center.x - _islandOffsetX) / screen.size.width * 100.0;
+        double y = _view.center.y / screen.size.height * 100.0;
         [RHPrefs.shared writePosX:x posY:y];
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
