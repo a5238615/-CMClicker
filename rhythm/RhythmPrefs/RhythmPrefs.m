@@ -81,6 +81,9 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"draggable", @"displayScope",
         @"realAudio", @"adaptiveColor", @"islandAvoid",
         @"duoRing", @"duoSize", @"duoPercent", @"duoOffsetX",
+        @"duoStyle", @"duoCombined", @"duoOffsetY", @"duoCapsuleSpacing",
+        @"duoColor", @"duoChargeColor", @"duoLowColor", @"duoChargeAnim",
+        @"duoTapExpand", @"duoShowDots", @"duoShowWifi", @"duoShowNetwork",
     ];
 }
 
@@ -94,6 +97,7 @@ typedef NS_ENUM(NSInteger, RHRowType) {
     RHRowTypeChoice,
     RHRowTypeButton,
     RHRowTypeStatus,
+    RHRowTypePage,
 };
 
 @interface RHRow : NSObject
@@ -116,9 +120,15 @@ typedef NS_ENUM(NSInteger, RHRowType) {
                    values:(NSArray *)values default:(id)d;
 + (instancetype)buttonRow:(NSString *)title action:(NSString *)action;
 + (instancetype)statusRow:(NSString *)title key:(NSString *)key;
++ (instancetype)pageRow:(NSString *)title;
 @end
 
 @implementation RHRow
++ (instancetype)pageRow:(NSString *)title {
+    RHRow *r = [RHRow new];
+    r.type = RHRowTypePage; r.title = title;
+    return r;
+}
 + (instancetype)statusRow:(NSString *)title key:(NSString *)key {
     RHRow *r = [RHRow new];
     r.type = RHRowTypeStatus; r.title = title; r.key = key;
@@ -168,6 +178,22 @@ typedef NS_ENUM(NSInteger, RHRowType) {
     return s;
 }
 @end
+
+
+// Duo ring sub-page sections (v1.4.0): every row writes a duo* key
+// and posts ReloadPrefs, so the ring updates immediately.
+static NSArray<RHSection *> *RHBuildDuoSections(void) {
+    return @[
+        [RHSection section:@"Duo 星环"
+                    footer:@"电池星环替换原生信号、Wi-Fi、电池与网络标识。点进去调试样式、颜色、大小位置与动画。"
+                      rows:@[
+            [RHRow pageRow:@"Duo 星环设置"],
+        ]],
+        [RHSection section:@"操作" footer:nil rows:@[
+            [RHRow buttonRow:@"恢复星环默认" action:@"resetDuoDefaults"],
+        ]],
+    ];
+}
 
 static NSArray<RHSection *> *RHBuildSections(void) {
     return @[
@@ -234,7 +260,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow sliderRow:@"横向位置微调" key:@"duoOffsetX" min:-30 max:30 default:0 integer:NO],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.3.9 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底 · Duo 星环"
+                    footer:@"Rhythm 1.4.0 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底 · Duo 星环"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
@@ -435,19 +461,32 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
 // Settings UI logic (data source/delegate for the host controller's table)
 // ---------------------------------------------------------------------------
 
+@class RHSettingsLogic;
+
+// Duo ring sub-page (v1.4.0): pushed from the main page's
+// "Duo 星环设置" row; reuses RHSettingsLogic with duo sections.
+@interface RHDuoPageController : UITableViewController
+@property (nonatomic, strong) RHSettingsLogic *logic;
+@end
+
 @interface RHSettingsLogic : NSObject <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, weak) UIViewController *host;
 @property (nonatomic, weak) UITableView *tableView;
 @property (nonatomic, copy) NSArray<RHSection *> *sections;
+- (instancetype)initWithSections:(NSArray<RHSection *> *)sections;
 - (void)respring;
 - (void)resetDefaults;
+- (void)resetDuoDefaults;
 @end
 
 @implementation RHSettingsLogic
 
 - (instancetype)init {
+    return [self initWithSections:RHBuildSections()];
+}
+- (instancetype)initWithSections:(NSArray<RHSection *> *)sections {
     if ((self = [super init])) {
-        _sections = RHBuildSections();
+        _sections = sections;
     }
     return self;
 }
@@ -551,6 +590,21 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
+        case RHRowTypePage: {
+            UITableViewCell *cell =
+                [tableView dequeueReusableCellWithIdentifier:@"page"];
+            if (!cell) {
+                cell = [[UITableViewCell alloc]
+                    initWithStyle:UITableViewCellStyleValue1
+                  reuseIdentifier:@"page"];
+            }
+            cell.textLabel.text = row.title;
+            cell.detailTextLabel.text =
+                RHBoolPref(@"duoRing", YES) ? @"已开启" : @"已关闭";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            return cell;
+        }
         case RHRowTypeButton: {
             UITableViewCell *cell =
                 [tableView dequeueReusableCellWithIdentifier:@"button"];
@@ -590,11 +644,24 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
                 [[UINavigationController alloc] initWithRootViewController:picker];
             [self.host presentViewController:wrap animated:YES completion:nil];
         }
+    } else if (row.type == RHRowTypePage) {
+        RHDuoPageController *page =
+            [[RHDuoPageController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        UINavigationController *nav = self.host.navigationController;
+        if (nav) {
+            [nav pushViewController:page animated:YES];
+        } else if (self.host) {
+            UINavigationController *wrap =
+                [[UINavigationController alloc] initWithRootViewController:page];
+            [self.host presentViewController:wrap animated:YES completion:nil];
+        }
     } else if (row.type == RHRowTypeButton) {
         if ([row.actionName isEqualToString:@"respring"]) {
             [self respring];
         } else if ([row.actionName isEqualToString:@"resetDefaults"]) {
             [self resetDefaults];
+        } else if ([row.actionName isEqualToString:@"resetDuoDefaults"]) {
+            [self resetDuoDefaults];
         }
     }
 }
@@ -629,6 +696,50 @@ static BOOL RHChoiceIsSelected(RHRow *row, NSUInteger index) {
     [self.tableView reloadData];
 }
 
+- (void)resetDuoDefaults {
+    for (NSString *key in RHAllKeys()) {
+        if (![key hasPrefix:@"duo"]) continue;
+        CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL,
+                                 (__bridge CFStringRef)kRHPrefsDomain);
+    }
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)kRHReloadNotification,
+                                         NULL, NULL, YES);
+    [self.tableView reloadData];
+}
+
+@end
+
+@implementation RHDuoPageController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Duo 星环";
+    _logic = [[RHSettingsLogic alloc] initWithSections:RHBuildDuoSections()];
+    _logic.host = self;
+    _logic.tableView = self.tableView;
+    [self.tableView registerClass:[RHSwitchCell class]
+           forCellReuseIdentifier:@"switch"];
+    [self.tableView registerClass:[RHSliderCell class]
+           forCellReuseIdentifier:@"slider"];
+    self.tableView.dataSource = _logic;
+    self.tableView.delegate = _logic;
+    if (self.presentingViewController &&
+        self.navigationController.viewControllers.firstObject == self) {
+        self.navigationItem.rightBarButtonItem =
+            [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                          target:self
+                                                          action:@selector(rhDismiss)];
+    }
+    [self.tableView reloadData];
+}
+- (void)rhDismiss {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+}
 @end
 
 // ---------------------------------------------------------------------------
