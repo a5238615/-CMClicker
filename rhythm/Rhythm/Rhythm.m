@@ -1,6 +1,8 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.3.3: capsule style background track removed (grey column
+// tracks behind the capsules are gone; fill only, like diffusion).
 // v1.3.2: Duo ring two-state layout per the reference shots —
 // Wi-Fi connected: percentage top, Wi-Fi symbol middle, dual-row
 // signal dots bottom; no Wi-Fi: percentage top, dots middle,
@@ -633,11 +635,8 @@ static UIColor *RHOutlineColor(double bgLuminance) {
             CGRect fill = CGRectMake(cx - bw / 2, (h - fh) / 2, bw, fh);
             [col setFill];
             [[UIBezierPath bezierPathWithRoundedRect:fill cornerRadius:bw / 2] fill];
-        } else if (self.style == 6) { // capsule: translucent track + centered capsule fill
+        } else if (self.style == 6) { // capsule: centered capsule fill, no background track (v1.3.3)
             CGFloat bw = MAX(3.0, slot * 0.58);
-            CGRect track = CGRectMake(cx - bw / 2, 1, bw, h - 2);
-            [[col colorWithAlphaComponent:0.18] setFill];
-            [[UIBezierPath bezierPathWithRoundedRect:track cornerRadius:bw / 2] fill];
             CGFloat fh = MAX(bw, (CGFloat)level * (h - 2));
             CGRect fill = CGRectMake(cx - bw / 2, (h - fh) / 2, bw, fh);
             [col setFill];
