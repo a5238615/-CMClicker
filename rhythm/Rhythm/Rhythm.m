@@ -1,6 +1,9 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.3.8: Mitsuha real view never shows grey columns: it starts
+// hidden, Rhythm pushes its own color into it, and it fades in
+// only after sustained motion (real audio data) is confirmed.
 // v1.3.7: Dynamic Island avoidance is horizontal: when the rhythm
 // frame overlaps the island, it slides sideways to the nearer side
 // of the island (vertical position unchanged) and returns when the
@@ -790,6 +793,10 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     CFTimeInterval _mshfStaticSince;
     CFTimeInterval _mshfStartTime;
     BOOL _mshfMotionConfirmed;
+    BOOL _mshfColorPushed;         // Rhythm color written into MSHF view/config
+    BOOL _mshfShown;               // real view currently faded in
+    CFTimeInterval _mshfMotionSince;
+    NSInteger _mshfHashChanges;
     NSString *_realStatus;
     CADisplayLink *_link;
     RHLevelProvider *_provider;
@@ -1275,6 +1282,75 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     }
 }
 
+// Push Rhythm's current color into the Mitsuha view/config (v1.3.8).
+// Evidence from MitsuhaSix's open UI layer: MSHFPreviewView colors
+// its MSHFView via -updateWaveColor:subwaveColor: (CGColors), and
+// the SpringBoard playback coordinator pushes artwork color via
+// config.artworkColor with config.colorMode == 0 (artwork mode;
+// 1 = Siri, 2 = custom). Our config is not registered with that
+// coordinator, so nobody ever pushed a color and the bars rendered
+// in Mitsuha's default grey. All calls guarded; returns YES only
+// if at least one known color interface accepted the color.
+- (BOOL)pushRealColor {
+    if (!_mshfView && !_mshfConfig) { _mshfColorPushed = NO; return NO; }
+    RHPrefs *p = RHPrefs.shared;
+    UIColor *primary, *secondary;
+    if ([p.color isEqualToString:@"rainbow"]) {
+        primary = [UIColor colorWithHue:0.55 saturation:0.85 brightness:1 alpha:1];
+        secondary = [UIColor colorWithHue:0.85 saturation:0.85 brightness:1 alpha:1];
+    } else if ([p.color isEqualToString:@"artwork"] && !_artworkColor) {
+        // No cover color yet: vivid cyan, never Mitsuha's grey.
+        primary = secondary =
+            [UIColor colorWithHue:0.52 saturation:0.85 brightness:1 alpha:1];
+    } else {
+        primary = [[self resolvedColor] colorWithAlphaComponent:1];
+        // Boost a washed-out artwork average so bars stay vivid.
+        if ([p.color isEqualToString:@"artwork"]) {
+            CGFloat h, sat, bri, a;
+            if ([primary getHue:&h saturation:&sat brightness:&bri alpha:&a] &&
+                sat < 0.30) {
+                primary = [UIColor colorWithHue:h saturation:0.55
+                                     brightness:MAX(bri, 0.75) alpha:1];
+            }
+        }
+        secondary = p.gradient
+            ? [UIColor colorWithRed:p.color2R / 255.0 green:p.color2G / 255.0
+                               blue:p.color2B / 255.0 alpha:1]
+            : primary;
+    }
+    BOOL ok = NO;
+    @try {
+        SEL sel = NSSelectorFromString(@"updateWaveColor:subwaveColor:");
+        if ([_mshfView respondsToSelector:sel]) {
+            ((void (*)(id, SEL, CGColorRef, CGColorRef))objc_msgSend)(
+                _mshfView, sel, primary.CGColor, secondary.CGColor);
+            ok = YES;
+        } else {
+            SEL sel3 = NSSelectorFromString(
+                @"updateWaveColor:subwaveColor:subSubwaveColor:");
+            if ([_mshfView respondsToSelector:sel3]) {
+                ((void (*)(id, SEL, CGColorRef, CGColorRef, CGColorRef))objc_msgSend)(
+                    _mshfView, sel3, primary.CGColor, secondary.CGColor,
+                    secondary.CGColor);
+                ok = YES;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    @try {
+        if ([_mshfConfig respondsToSelector:
+                NSSelectorFromString(@"setArtworkColor:")]) {
+            [_mshfConfig setValue:primary forKey:@"artworkColor"];
+            ok = YES;
+        }
+        if ([_mshfConfig respondsToSelector:
+                NSSelectorFromString(@"setColorMode:")]) {
+            [_mshfConfig setValue:@0 forKey:@"colorMode"]; // artwork mode
+        }
+    } @catch (__unused NSException *e) {}
+    _mshfColorPushed = ok;
+    return ok;
+}
+
 - (UIView *)viewFromConfig:(id)config {
     @try {
         SEL viewSel = NSSelectorFromString(@"view");
@@ -1323,14 +1399,21 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             _mshfConfig = config;
             _mshfView = view;
             _mshfView.userInteractionEnabled = NO;
-            _mshfView.alpha = 1.0; // opacity setting lives on the container only
+            // v1.3.8: hidden from the very start; fades in only after
+            // color push + sustained motion confirm real audio data.
+            _mshfView.alpha = 0;
             _mshfView.hidden = YES;
+            _mshfShown = NO;
+            _mshfMotionConfirmed = NO;
             _mshfView.frame = _view.bounds;
             _mshfView.autoresizingMask =
                 UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             [_view addSubview:_mshfView];
-            [self writeRealStatus:[NSString stringWithFormat:
-                @"已接通：真实音频视图已激活（%@）", appName]];
+            if ([self pushRealColor]) {
+                [self writeRealStatus:@"已接通：等待真实音频数据（模拟中，真实视图已隐藏）"];
+            } else {
+                [self writeRealStatus:@"已接通但颜色推送失败（模拟中）：真实视图已隐藏，避免灰柱"];
+            }
             return;
         }
         [self writeRealStatus:@"检测到服务但视图创建失败（模拟中）"];
@@ -1360,6 +1443,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 // data on this device) it hides and the simulation carries the
 // overlay alone, exactly the look the user approved. It keeps
 // running while hidden and reappears if motion resumes.
+// v1.3.8: the grace-period reveal still flashed grey columns when
+// Mitsuha was enabled, so there is no grace reveal anymore: hidden
+// from the start, Rhythm color pushed in (pushRealColor), fade in
+// only after sustained motion confirms real audio data.
 - (NSUInteger)mshfLayerHash:(CALayer *)layer depth:(NSInteger)depth {
     if (!layer || depth > 4) return 0;
     CALayer *p = layer.presentationLayer ?: layer;
@@ -1381,25 +1468,50 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     NSUInteger hash = 0;
     @try { hash = [self mshfLayerHash:_mshfView.layer depth:0]; }
     @catch (__unused NSException *e) { return; }
+    [self pushRealColor]; // keep color fresh (artwork/settings change)
     if (hash != _mshfHash) {
         _mshfHash = hash;
         _mshfStaticSince = now;
-        if (!_mshfMotionConfirmed) {
+        if (_mshfHashChanges == 0) _mshfMotionSince = now;
+        _mshfHashChanges++;
+        // Sustained motion only: at least 2 geometry changes spanning
+        // ~0.8s, so a single layout jitter never reveals grey bars.
+        if (!_mshfMotionConfirmed && _mshfHashChanges >= 2 &&
+            now - _mshfMotionSince >= 0.8) {
             _mshfMotionConfirmed = YES;
-            [self writeRealStatus:@"已接通：真实音频律动显示中"];
+            [self writeRealStatus:_mshfColorPushed
+                ? @"已接通：真实音频律动显示中"
+                : @"已接通但颜色推送失败（模拟中）：真实视图已隐藏，避免灰柱"];
         }
-    } else if (now - _mshfStaticSince > 2.5 && now - _mshfStartTime > 3.0) {
+    } else if (now - _mshfStaticSince > 2.5) {
         _mshfMotionConfirmed = NO;
+        _mshfHashChanges = 0;
         [self writeRealStatus:@"已接通但无音频数据（模拟中）：真实视图静止已隐藏"];
     }
     [self refreshRealAudioVisibility];
 }
 - (void)refreshRealAudioVisibility {
     if (!_mshfView) return;
-    CFTimeInterval now = CACurrentMediaTime();
-    BOOL grace = _mshfStarted && (now - _mshfStartTime < 3.0);
-    _mshfView.hidden = !(_mshfStarted && (_mshfMotionConfirmed || grace));
-    _mshfView.alpha = 1.0;
+    // v1.3.8: no grace-period reveal. The real view stays hidden
+    // until playback + sustained motion + successful color push all
+    // hold, then fades in; any condition dropping hides it at once.
+    BOOL show = _mshfStarted && _mshfMotionConfirmed && _mshfColorPushed;
+    if (show && !_mshfShown) {
+        _mshfShown = YES;
+        _mshfView.hidden = NO;
+        _mshfView.alpha = 0;
+        [UIView animateWithDuration:0.25 animations:^{
+            self->_mshfView.alpha = 1.0;
+        }];
+    } else if (!show && _mshfShown) {
+        _mshfShown = NO;
+        [_mshfView.layer removeAllAnimations];
+        _mshfView.hidden = YES;
+        _mshfView.alpha = 0;
+    } else if (!show) {
+        _mshfView.hidden = YES;
+        _mshfView.alpha = 0;
+    }
 }
 - (void)updateRealAudioPlayback {
     if (!_mshfView) return;
@@ -1412,8 +1524,15 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             _mshfStartTime = CACurrentMediaTime();
             _mshfStaticSince = _mshfStartTime;
             _mshfHash = 0;
+            _mshfHashChanges = 0;
+            _mshfMotionConfirmed = NO;
+            _mshfShown = NO;
+            _mshfView.hidden = YES; // hidden until motion+color confirm
+            _mshfView.alpha = 0;
+            [self pushRealColor];
         } else {
             _mshfMotionConfirmed = NO;
+            _mshfHashChanges = 0;
         }
         @try {
             SEL sel = NSSelectorFromString(want ? @"start" : @"stop");
@@ -1789,10 +1908,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         [self writeRealStatus:@"真实音频开关已关（模拟中）"];
     } else if (_mshfView && _realStatus &&
                [_realStatus hasPrefix:@"真实音频开关已关"]) {
-        [self writeRealStatus:@"已接通：真实音频视图已激活"];
+        [self writeRealStatus:@"已接通：等待真实音频数据（模拟中，真实视图已隐藏）"];
     }
     if (_mshfView) {
-        _mshfView.alpha = 1.0;
+        [self pushRealColor]; // color settings may have changed
         _mshfView.frame = _view.bounds;
         _mshfView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self refreshRealAudioVisibility];
