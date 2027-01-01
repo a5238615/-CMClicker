@@ -922,16 +922,28 @@ static NSNumber *RHNumberForKeys(id obj, NSArray<NSString *> *keys) {
             if ([v respondsToSelector:@selector(integerValue)]) return v;
         } @catch (__unused NSException *e) {}
     }
-    // Ivar scan fallback: names mentioning active bars.
+    // Ivar scan fallback: names mentioning active/current bars.
+    // Walk the superclass chain too — the bar count ivar may live on
+    // _UIStatusBarSignalView while the instance is a cellular/wifi
+    // subclass. Total/maximum counts are excluded (not strength).
     @try {
-        unsigned int count = 0;
-        Ivar *ivars = class_copyIvarList([obj class], &count);
         NSNumber *found = nil;
+        for (Class cls = [obj class]; cls && !found;
+             cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
         for (unsigned int i = 0; i < count && !found; i++) {
             const char *name = ivar_getName(ivars[i]);
             if (!name) continue;
             NSString *n = [@(name) lowercaseString];
-            if ([n containsString:@"active"] && [n containsString:@"bar"]) {
+            if ([n containsString:@"bar"] &&
+                ([n containsString:@"active"] ||
+                 [n containsString:@"current"] ||
+                 [n containsString:@"signal"] ||
+                 [n containsString:@"strength"] ||
+                 [n containsString:@"display"]) &&
+                ![n containsString:@"total"] &&
+                ![n containsString:@"max"]) {
                 @try {
                     const char *type = ivar_getTypeEncoding(ivars[i]);
                     if (type && type[0] == '@') {
@@ -948,6 +960,7 @@ static NSNumber *RHNumberForKeys(id obj, NSArray<NSString *> *keys) {
             }
         }
         if (ivars) free(ivars);
+        }
         return found;
     } @catch (__unused NSException *e) { return nil; }
 }
@@ -1847,6 +1860,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     if (!gRHDuoOrigLayout) gRHDuoOrigLayout = [NSMutableDictionary dictionary];
     if (!gRHDuoHiddenViews) gRHDuoHiddenViews = [NSHashTable weakObjectsHashTable];
     for (NSString *name in @[@"_UIStatusBarCellularSignalView",
+                              @"_UIStatusBarSecondaryCellularSignalView",
                               @"_UIStatusBarWifiSignalView",
                               @"_UIStatusBarBatteryView",
                               @"_UIStatusBarStringView"]) {
@@ -1869,9 +1883,16 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 - (void)noteStatusItemView:(UIView *)view {
     if (![view isKindOfClass:[UIView class]]) return;
     NSString *cls = NSStringFromClass([view class]);
-    BOOL isBattery = [cls isEqualToString:@"_UIStatusBarBatteryView"];
-    BOOL isCellular = [cls isEqualToString:@"_UIStatusBarCellularSignalView"];
-    BOOL isWifi = [cls isEqualToString:@"_UIStatusBarWifiSignalView"];
+    // Name-contains matching: dual-SIM secondary items and subclass
+    // variants of the signal views must classify too, not only the
+    // exact primary class names.
+    BOOL isBattery = [cls containsString:@"Battery"] &&
+                     [cls containsString:@"StatusBar"];
+    BOOL isCellular = [cls containsString:@"Cellular"] &&
+                      [cls containsString:@"Signal"];
+    BOOL isWifi = ([cls containsString:@"Wifi"] ||
+                   [cls containsString:@"WiFi"]) &&
+                  [cls containsString:@"Signal"];
     BOOL isString = [cls isEqualToString:@"_UIStatusBarStringView"];
     if (!isBattery && !isCellular && !isWifi && !isString) return;
     BOOL visible = RHViewSystemVisible(view);
@@ -1889,8 +1910,13 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         shouldFade = YES;
     } else if (isCellular) {
         if (visible) {
+            // Each cellular view is one SIM line: dual SIM shows two
+            // stacked native items (upper = data line, lower = other
+            // line); captured separately below by position so the
+            // ring's two dot rows are the two SIMs, never mirrored.
             NSNumber *bars = RHNumberForKeys(view, @[@"numberOfActiveBars",
-                @"activeBars", @"signalStrengthBars", @"numberOfBars"]);
+                @"activeBars", @"signalStrengthBars", @"currentBars",
+                @"displayedBars", @"signalBars"]);
             NSInteger b = bars ? (NSInteger)RHClamp(bars.integerValue, 0, 4) : -1;
             if (view == gRHDuoCellularView2) {
                 if (b >= 0) gRHDuoCellularBars2 = b;
@@ -1934,7 +1960,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         if (visible) {
             gRHDuoWifiView = view;
             NSNumber *bars = RHNumberForKeys(view, @[@"numberOfActiveBars",
-                @"activeBars", @"signalStrengthBars", @"numberOfBars"]);
+                @"activeBars", @"signalStrengthBars", @"currentBars",
+                @"displayedBars", @"signalBars"]);
             if (bars) gRHDuoWifiBars = (NSInteger)RHClamp(bars.integerValue, 0, 3);
         }
         shouldFade = YES;
@@ -2074,9 +2101,13 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     }
     [self installDuoHooks];
     CFTimeInterval now = CACurrentMediaTime();
-    // Seed / re-seed capture when we have no live battery item.
-    if ((!gRHDuoBatteryView || !gRHDuoBatteryView.window) &&
-        now - _duoLastScan > 2.0) {
+    // Re-scan status windows periodically while the ring is on:
+    // seeds capture on enable and keeps both dual-SIM cellular
+    // views (and battery/wifi) captured even if a layout hook was
+    // missed or the status items were recreated. The scan walks
+    // status-bar windows only and noteStatusItemView ignores
+    // non-visible items for capture, so this stays cheap.
+    if (now - _duoLastScan > 4.0) {
         _duoLastScan = now;
         [self scanStatusWindows];
     }
