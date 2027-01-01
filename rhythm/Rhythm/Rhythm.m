@@ -1,6 +1,10 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.3.6: Dynamic Island avoidance (islandAvoid, default on): when
+// the rhythm frame overlaps the island, it slides below it with a
+// spring and returns when the island shrinks; saved posX/posY are
+// never changed by avoidance.
 // v1.3.5: grey columns were the Mitsuha real view (8 wide static
 // bars shown while paused / without audio data); it now shows only
 // while playing with confirmed motion, simulation carries the rest.
@@ -66,6 +70,7 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) NSInteger displayScope; // 0 home only, 1 home+lock, 2 always
 @property (nonatomic) BOOL realAudio; // use libmitsuha6 real audio when available
 @property (nonatomic) BOOL adaptiveColor; // keep color contrasting with background
+@property (nonatomic) BOOL islandAvoid; // slide below the Dynamic Island when overlapping
 + (instancetype)shared;
 - (void)reload;
 - (void)writePosX:(double)x posY:(double)y;
@@ -118,6 +123,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     _displayScope   = (NSInteger)RHClamp(RHDoublePref(@"displayScope", 1), 0, 2);
     _realAudio      = RHBoolPref(@"realAudio", YES);
     _adaptiveColor  = RHBoolPref(@"adaptiveColor", YES);
+    _islandAvoid    = RHBoolPref(@"islandAvoid", YES);
 }
 - (void)writePosX:(double)x posY:(double)y {
     _posX = RHClamp(x, 0, 100);
@@ -801,6 +807,12 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     CFTimeInterval _bgSampleTime;
     CGRect _bgSampleFrame;
     NSInteger _bgSampleState;
+    CGRect _baseFrame;          // user-set frame (posX/posY), no avoidance
+    CGFloat _islandOffsetY;     // current temporary avoidance offset
+    CGFloat _islandTargetY;     // last animated avoidance target
+    BOOL _islandAvoiding;       // hysteresis state
+    BOOL _dragging;
+    CFTimeInterval _lastIslandCheck;
 }
 + (instancetype)shared {
     static RHController *c;
@@ -1030,6 +1042,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)visibilityTimerFired:(NSTimer *)timer {
     [self updateVisibility];
+    [self updateIslandAvoidanceAnimated:YES];
     // Background may change (wallpaper/app) while visible; the
     // sampler itself is throttled/cached.
     if (!_window.hidden && RHPrefs.shared.adaptiveColor) {
@@ -1536,6 +1549,163 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     [_view setNeedsDisplay];
 }
 
+
+// ---------------------------------------------------------------------------
+// Dynamic Island avoidance (v1.3.6)
+//
+// The user-set position (posX/posY -> _baseFrame) is the baseline.
+// When that frame overlaps the Dynamic Island, the view is offset
+// straight down to just below the island with a spring animation;
+// when the island shrinks back (or avoidance is switched off) it
+// returns. The offset is temporary only — saved posX/posY never
+// change, and dragging pauses avoidance (release re-evaluates).
+//
+// Island rect detection: scan SpringBoard's windows for the system
+// aperture window (SBSystemApertureWindow) and take the union of
+// plausible aperture/island element views inside it (top area,
+// pill-sized, roughly centered), all guarded. If nothing plausible
+// is found, fall back to an estimate: the stock island pill
+// (126x37 at the top center), widened while music is playing
+// (compact Live Activity). Devices without a tall top safe area
+// get no fallback, so notch-less phones are unaffected.
+// ---------------------------------------------------------------------------
+
+- (void)collectIslandCandidates:(UIView *)view depth:(NSInteger)depth
+                          into:(NSMutableArray<NSValue *> *)out
+                         count:(NSInteger *)count {
+    if (!view || depth > 6 || *count > 400) return;
+    (*count)++;
+    @try {
+        if (!view.hidden && view.alpha > 0.01 && view.window) {
+            NSString *cls = NSStringFromClass(view.class);
+            if ([cls containsString:@"Aperture"] ||
+                [cls containsString:@"DynamicIsland"]) {
+                CGRect r = [view convertRect:view.bounds toView:nil];
+                CGRect screen = UIScreen.mainScreen.bounds;
+                CGFloat cx = CGRectGetMidX(r);
+                if (r.size.width >= 40 && r.size.width <= screen.size.width * 0.95 &&
+                    r.size.height >= 20 && r.size.height <= 130 &&
+                    r.origin.y >= -10 && r.origin.y <= 140 &&
+                    cx >= screen.size.width * 0.22 &&
+                    cx <= screen.size.width * 0.78) {
+                    [out addObject:[NSValue valueWithCGRect:r]];
+                }
+            }
+        }
+        for (UIView *sub in view.subviews) {
+            [self collectIslandCandidates:sub depth:depth + 1 into:out count:count];
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+- (CGRect)dynamicIslandRect {
+    CGRect screen = UIScreen.mainScreen.bounds;
+    @try {
+        NSMutableArray<NSValue *> *candidates = [NSMutableArray array];
+        for (UIWindow *win in UIApplication.sharedApplication.windows) {
+            NSString *cls = NSStringFromClass(win.class);
+            if (![cls containsString:@"SystemAperture"]) continue;
+            if (win.hidden || win.alpha < 0.01) continue;
+            NSInteger count = 0;
+            [self collectIslandCandidates:win depth:0 into:candidates count:&count];
+        }
+        if (candidates.count) {
+            // Smallest plausible pill wins over big containers: start
+            // from the candidate with the least area, then union in
+            // neighbours that overlap it (split-island elements).
+            // Prefer a pill-sized candidate (>=90pt wide) over tiny
+            // inner indicators; among those, the smallest area is
+            // the pill itself rather than a container.
+            CGRect best = CGRectNull;
+            for (NSValue *v in candidates) {
+                CGRect r = v.CGRectValue;
+                if (r.size.width < 90) continue;
+                if (CGRectIsNull(best) ||
+                    r.size.width * r.size.height < best.size.width * best.size.height) {
+                    best = r;
+                }
+            }
+            if (CGRectIsNull(best)) {
+                best = candidates.firstObject.CGRectValue;
+                for (NSValue *v in candidates) {
+                    CGRect r = v.CGRectValue;
+                    if (r.size.width * r.size.height < best.size.width * best.size.height) {
+                        best = r;
+                    }
+                }
+            }
+            CGRect uni = best;
+            for (NSValue *v in candidates) {
+                CGRect r = v.CGRectValue;
+                CGRect grown = CGRectInset(uni, -70, -30);
+                if (CGRectIntersectsRect(grown, r) &&
+                    r.size.width <= 320 && r.size.height <= 80) {
+                    uni = CGRectUnion(uni, r);
+                }
+            }
+            if (uni.size.height <= 150 && uni.origin.y <= 140) return uni;
+        }
+    } @catch (__unused NSException *e) {}
+    // Fallback estimate (island devices have a tall top safe area).
+    CGFloat safeTop = 0;
+    @try { safeTop = _window.safeAreaInsets.top; } @catch (__unused NSException *e) {}
+    if (safeTop < 50) return CGRectNull;
+    CGFloat w = _provider.playing ? 196 : 126;
+    CGFloat h = _provider.playing ? 50 : 37;
+    return CGRectMake((screen.size.width - w) / 2, 11, w, h);
+}
+
+- (void)updateIslandAvoidanceAnimated:(BOOL)animated {
+    if (!_view || CGRectIsEmpty(_baseFrame)) return;
+    RHPrefs *p = RHPrefs.shared;
+    CGFloat target = 0;
+    if (p.islandAvoid && p.enabled && !_dragging) {
+        // Only bother when the baseline is anywhere near the island.
+        if (_baseFrame.origin.y < 280 || _islandAvoiding) {
+            CGRect island = [self dynamicIslandRect];
+            if (!CGRectIsNull(island) && !CGRectIsEmpty(island)) {
+                BOOL xOverlap = CGRectGetMaxX(_baseFrame) > CGRectGetMinX(island) + 4 &&
+                                CGRectGetMinX(_baseFrame) < CGRectGetMaxX(island) - 4;
+                // Offset that puts the rhythm top 8pt below the island.
+                CGFloat needed = CGRectGetMaxY(island) + 8 - _baseFrame.origin.y;
+                if (xOverlap) {
+                    if (!_islandAvoiding && needed > 2) _islandAvoiding = YES;
+                    if (_islandAvoiding && needed <= -6) _islandAvoiding = NO;
+                    if (_islandAvoiding) target = MAX(needed, 0);
+                } else {
+                    _islandAvoiding = NO;
+                }
+            } else {
+                _islandAvoiding = NO;
+            }
+        } else {
+            _islandAvoiding = NO;
+        }
+    } else {
+        _islandAvoiding = NO;
+    }
+    // Never push the rhythm off the bottom of the screen.
+    CGRect screen = UIScreen.mainScreen.bounds;
+    CGFloat maxOffset = MAX(0, screen.size.height - 10 - CGRectGetMaxY(_baseFrame));
+    target = MIN(target, maxOffset);
+    if (fabs(target - _islandTargetY) < 1 && fabs(target - _islandOffsetY) < 1) return;
+    _islandTargetY = target;
+    CGRect frame = _baseFrame;
+    frame.origin.y += target;
+    if (animated && !_window.hidden) {
+        [UIView animateWithDuration:0.32 delay:0
+             usingSpringWithDamping:0.86 initialSpringVelocity:0.4
+                            options:UIViewAnimationOptionBeginFromCurrentState |
+                                    UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ self->_view.frame = frame; }
+                         completion:nil];
+    } else {
+        _view.frame = frame;
+    }
+    _islandOffsetY = target;
+    _bgSampleTime = 0; // background changed under the rhythm; resample
+}
+
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
     CGRect screen = UIScreen.mainScreen.bounds;
@@ -1543,7 +1713,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     CGFloat h = (CGFloat)p.height;
     CGFloat cx = screen.size.width * (CGFloat)p.posX / 100.0;
     CGFloat cy = screen.size.height * (CGFloat)p.posY / 100.0;
-    _view.frame = CGRectMake(cx - w / 2, cy - h / 2, w, h);
+    _baseFrame = CGRectMake(cx - w / 2, cy - h / 2, w, h);
+    _view.frame = CGRectOffset(_baseFrame, 0, _islandOffsetY);
     _view.style = p.style;
     _view.mirror = p.mirror;
     _view.rainbow = [p.color isEqualToString:@"rainbow"];
@@ -1571,6 +1742,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     [self applyAdaptiveAppearance];
     [self updateVisibility];
     [self updateRealAudioPlayback];
+    [self updateIslandAvoidanceAnimated:YES];
 }
 
 - (void)updateVisibility {
@@ -1615,6 +1787,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.secondaryColor = [UIColor colorWithRed:p.color2R / 255.0 green:p.color2G / 255.0
                                             blue:p.color2B / 255.0 alpha:1];
     [_view setNeedsDisplay];
+    if (link.timestamp - _lastIslandCheck > 0.06) {
+        _lastIslandCheck = link.timestamp;
+        [self updateIslandAvoidanceAnimated:YES];
+    }
     static CFTimeInterval lastCheck;
     if (link.timestamp - lastCheck > 0.5) {
         lastCheck = link.timestamp;
@@ -1626,15 +1802,22 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
     if (!RHPrefs.shared.enabled) return;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        _dragging = YES; // avoidance pauses while dragging
+        [_view.layer removeAllAnimations];
+    }
     CGPoint translation = [pan translationInView:_window];
     _view.center = CGPointMake(_view.center.x + translation.x,
                                _view.center.y + translation.y);
     [pan setTranslation:CGPointZero inView:_window];
     if (pan.state == UIGestureRecognizerStateEnded ||
         pan.state == UIGestureRecognizerStateCancelled) {
+        _dragging = NO;
         CGRect screen = UIScreen.mainScreen.bounds;
         double x = _view.center.x / screen.size.width * 100.0;
-        double y = _view.center.y / screen.size.height * 100.0;
+        // Save the baseline position: subtract the temporary
+        // avoidance offset so repeated drags cannot drift downward.
+        double y = (_view.center.y - _islandOffsetY) / screen.size.height * 100.0;
         [RHPrefs.shared writePosX:x posY:y];
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),

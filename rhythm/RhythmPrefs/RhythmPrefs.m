@@ -79,7 +79,7 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"gradient", @"color2R", @"color2G", @"color2B",
         @"opacity", @"sensitivity", @"mirror", @"showWhenPaused",
         @"draggable", @"displayScope",
-        @"realAudio", @"adaptiveColor",
+        @"realAudio", @"adaptiveColor", @"islandAvoid",
     ];
 }
 
@@ -181,10 +181,11 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2, @3, @4, @5, @6, @7] default:@0],
         ]],
         [RHSection section:@"位置"
-                    footer:@"横向/纵向为律动中心在屏幕上的百分比位置；也可以在主屏幕上直接按住律动任意拖动，松手自动保存。律动以外的区域触摸穿透，不影响点图标和翻页。"
+                    footer:@"横向/纵向为律动中心在屏幕上的百分比位置；也可以在主屏幕上直接按住律动任意拖动，松手自动保存。律动以外的区域触摸穿透，不影响点图标和翻页。灵动岛避让开启后，律动与灵动岛重叠时会自动滑到岛下方，岛收起后回到设定位置（不改变保存的位置）。"
                       rows:@[
             [RHRow sliderRow:@"横向位置 %" key:@"posX" min:0 max:100 default:50 integer:NO],
             [RHRow sliderRow:@"纵向位置 %" key:@"posY" min:0 max:100 default:82 integer:NO],
+            [RHRow switchRow:@"灵动岛避让" key:@"islandAvoid" default:YES],
         ]],
         [RHSection section:@"大小" footer:nil rows:@[
             [RHRow sliderRow:@"宽度" key:@"width" min:50 max:430 default:320 integer:NO],
@@ -224,7 +225,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.3.5 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.3.6 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
