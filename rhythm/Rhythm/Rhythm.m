@@ -1,7 +1,7 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
-// v1.4.1: Duo ring feature parity pass (own implementation):
+// v1.4.2: Duo ring feature parity pass (own implementation):
 // percentage position/flow, capsule text time/date/lunar, per-element
 // colors/transparency/outline, VPN indicator, SIM selection, network
 // icon geometry, hide-by-screen, return/reveal animations, island
@@ -601,59 +601,6 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     CGContextRestoreGState(ctx);
 }
 
-- (BOOL)db:(NSString *)k default:(BOOL)d {
-    id v = self.duoPrefs[k];
-    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : d;
-}
-- (double)dd:(NSString *)k default:(double)d {
-    id v = self.duoPrefs[k];
-    return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : d;
-}
-- (NSString *)ds:(NSString *)k default:(NSString *)d {
-    id v = self.duoPrefs[k];
-    return [v isKindOfClass:[NSString class]] ? v : d;
-}
-- (UIColor *)elementColor:(NSString *)key fallback:(UIColor *)fb {
-    if (![self db:@"duoCustomColors" default:NO]) return fb;
-    NSString *name = [self ds:key default:@"system"];
-    if ([name isEqualToString:@"system"]) return fb;
-    return RHDuoNamedColor(name, fb);
-}
-- (UIColor *)vpnTinted:(UIColor *)base {
-    BOOL active = self.vpnActive;
-    if ([self db:@"duoVpnReverse" default:NO]) active = !active;
-    if (!active || ![self db:@"duoVpnIndicator" default:YES]) return base;
-    return RHDuoNamedColor([self ds:@"duoVpnColor" default:@"cyan"], UIColor.systemCyanColor);
-}
-- (NSString *)capsuleText {
-    NSString *tpl = [self ds:@"duoContentText" default:@""];
-    if (!tpl.length) return nil;
-    NSDate *now = [NSDate date];
-    NSDateFormatter *f = [NSDateFormatter new];
-    NSString *clockFmt = [self ds:@"duoClockFormat" default:@""];
-    f.dateFormat = clockFmt.length ? clockFmt : @"HH:mm";
-    NSString *time = [f stringFromDate:now];
-    NSString *dateFmt = [self ds:@"duoDateFormat" default:@"MM.dd"];
-    f.dateFormat = dateFmt.length ? dateFmt : @"MM.dd";
-    NSString *date = [f stringFromDate:now];
-    NSCalendar *cal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierChinese];
-    NSDateComponents *comp = [cal components:NSCalendarUnitMonth | NSCalendarUnitDay fromDate:now];
-    NSArray *months = @[@"正",@"二",@"三",@"四",@"五",@"六",@"七",@"八",@"九",@"十",@"冬",@"腊"];
-    NSArray *days = @[@"初一",@"初二",@"初三",@"初四",@"初五",@"初六",@"初七",@"初八",@"初九",@"初十",
-                      @"十一",@"十二",@"十三",@"十四",@"十五",@"十六",@"十七",@"十八",@"十九",@"二十",
-                      @"廿一",@"廿二",@"廿三",@"廿四",@"廿五",@"廿六",@"廿七",@"廿八",@"廿九",@"三十"];
-    NSString *lm = (comp.month >= 1 && comp.month <= 12) ? months[comp.month - 1] : @"";
-    NSString *ld = (comp.day >= 1 && comp.day <= 30) ? days[comp.day - 1] : @"";
-    NSInteger mode = (NSInteger)[self dd:@"duoLunarDisplay" default:0];
-    NSString *lunar = mode == 1 ? [lm stringByAppendingString:@"月"]
-                    : mode == 2 ? ld
-                    : [NSString stringWithFormat:@"%@月%@", lm, ld];
-    NSString *out = [[tpl stringByReplacingOccurrencesOfString:@"{time}" withString:time]
-        stringByReplacingOccurrencesOfString:@"{date}" withString:date];
-    out = [out stringByReplacingOccurrencesOfString:@"{lunar}" withString:lunar];
-    out = [out stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-    return out;
-}
 - (void)drawRect:(CGRect)rect {
     NSInteger count = (NSInteger)self.levels.count;
     if (count == 0) return;
@@ -850,6 +797,12 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic, copy) NSDictionary *duoPrefs; // snapshot of duo* keys
 @property (nonatomic) BOOL vpnActive;
 @property (nonatomic) double flowPhase;      // 0-1 battery flow animation
+- (BOOL)db:(NSString *)k default:(BOOL)d;
+- (double)dd:(NSString *)k default:(double)d;
+- (NSString *)ds:(NSString *)k default:(NSString *)d;
+- (UIColor *)elementColor:(NSString *)key fallback:(UIColor *)fb;
+- (UIColor *)vpnTinted:(UIColor *)base;
+- (NSString *)capsuleText;
 @end
 
 // Duo window: touch-through everywhere except the ring itself when
@@ -886,6 +839,59 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         _combined = YES; _capsuleSpacing = 6;
     }
     return self;
+}
+- (BOOL)db:(NSString *)k default:(BOOL)d {
+    id v = self.duoPrefs[k];
+    return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : d;
+}
+- (double)dd:(NSString *)k default:(double)d {
+    id v = self.duoPrefs[k];
+    return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : d;
+}
+- (NSString *)ds:(NSString *)k default:(NSString *)d {
+    id v = self.duoPrefs[k];
+    return [v isKindOfClass:[NSString class]] ? v : d;
+}
+- (UIColor *)elementColor:(NSString *)key fallback:(UIColor *)fb {
+    if (![self db:@"duoCustomColors" default:NO]) return fb;
+    NSString *name = [self ds:key default:@"system"];
+    if ([name isEqualToString:@"system"]) return fb;
+    return RHDuoNamedColor(name, fb);
+}
+- (UIColor *)vpnTinted:(UIColor *)base {
+    BOOL active = self.vpnActive;
+    if ([self db:@"duoVpnReverse" default:NO]) active = !active;
+    if (!active || ![self db:@"duoVpnIndicator" default:YES]) return base;
+    return RHDuoNamedColor([self ds:@"duoVpnColor" default:@"cyan"], UIColor.systemCyanColor);
+}
+- (NSString *)capsuleText {
+    NSString *tpl = [self ds:@"duoContentText" default:@""];
+    if (!tpl.length) return nil;
+    NSDate *now = [NSDate date];
+    NSDateFormatter *f = [NSDateFormatter new];
+    NSString *clockFmt = [self ds:@"duoClockFormat" default:@""];
+    f.dateFormat = clockFmt.length ? clockFmt : @"HH:mm";
+    NSString *time = [f stringFromDate:now];
+    NSString *dateFmt = [self ds:@"duoDateFormat" default:@"MM.dd"];
+    f.dateFormat = dateFmt.length ? dateFmt : @"MM.dd";
+    NSString *date = [f stringFromDate:now];
+    NSCalendar *cal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierChinese];
+    NSDateComponents *comp = [cal components:NSCalendarUnitMonth | NSCalendarUnitDay fromDate:now];
+    NSArray *months = @[@"正",@"二",@"三",@"四",@"五",@"六",@"七",@"八",@"九",@"十",@"冬",@"腊"];
+    NSArray *days = @[@"初一",@"初二",@"初三",@"初四",@"初五",@"初六",@"初七",@"初八",@"初九",@"初十",
+                      @"十一",@"十二",@"十三",@"十四",@"十五",@"十六",@"十七",@"十八",@"十九",@"二十",
+                      @"廿一",@"廿二",@"廿三",@"廿四",@"廿五",@"廿六",@"廿七",@"廿八",@"廿九",@"三十"];
+    NSString *lm = (comp.month >= 1 && comp.month <= 12) ? months[comp.month - 1] : @"";
+    NSString *ld = (comp.day >= 1 && comp.day <= 30) ? days[comp.day - 1] : @"";
+    NSInteger mode = (NSInteger)[self dd:@"duoLunarDisplay" default:0];
+    NSString *lunar = mode == 1 ? [lm stringByAppendingString:@"月"]
+                    : mode == 2 ? ld
+                    : [NSString stringWithFormat:@"%@月%@", lm, ld];
+    NSString *out = [[tpl stringByReplacingOccurrencesOfString:@"{time}" withString:time]
+        stringByReplacingOccurrencesOfString:@"{date}" withString:date];
+    out = [out stringByReplacingOccurrencesOfString:@"{lunar}" withString:lunar];
+    out = [out stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
+    return out;
 }
 - (void)drawRect:(CGRect)rect {
     // Reference style (v1.3.2): thick ring with a fixed opening at the
