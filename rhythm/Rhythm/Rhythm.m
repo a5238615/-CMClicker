@@ -1,6 +1,9 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
 // Package com.suifeng.rhythm. Native RootHide (iphoneos-arm64e) build:
 // no hardcoded jailbreak root paths anywhere.
+// v1.3.9: our own Duo battery ring restored (from v1.3.2, now
+// default on) with more thorough native-item hiding and tighter
+// right-edge alignment; no third-party code.
 // v1.3.8: Mitsuha real view never shows grey columns: it starts
 // hidden, Rhythm pushes its own color into it, and it fades in
 // only after sustained motion (real audio data) is confirmed.
@@ -13,8 +16,7 @@
 // v1.3.5: grey columns were the Mitsuha real view (8 wide static
 // bars shown while paused / without audio data); it now shows only
 // while playing with confirmed motion, simulation carries the rest.
-// v1.3.4: status-bar battery ring feature removed entirely; native
-// signal / Wi-Fi / battery / network items are back to stock.
+// v1.3.4: status-bar battery ring removed (restored in v1.3.9).
 // v1.3.3: capsule style background track removed (grey column
 // tracks behind the capsules are gone; fill only, like diffusion).
 // v1.2.8: full opacity again (simulation no longer dimmed under the
@@ -47,6 +49,7 @@
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #import <stdlib.h>
+#import <CoreTelephony/CTTelephonyNetworkInfo.h>
 
 static NSString *const kRHPrefsDomain = @"com.suifeng.rhythm";
 static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs";
@@ -76,6 +79,10 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) BOOL realAudio; // use libmitsuha6 real audio when available
 @property (nonatomic) BOOL adaptiveColor; // keep color contrasting with background
 @property (nonatomic) BOOL islandAvoid; // slide sideways around the Dynamic Island when overlapping
+@property (nonatomic) BOOL duoRing;      // Duo battery ring replaces status items (default on)
+@property (nonatomic) double duoSize;    // 70-140, % of base ring size
+@property (nonatomic) BOOL duoPercent;  // show battery % inside ring
+@property (nonatomic) double duoOffsetX; // -30..30 pt horizontal nudge
 + (instancetype)shared;
 - (void)reload;
 - (void)writePosX:(double)x posY:(double)y;
@@ -129,6 +136,10 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     _realAudio      = RHBoolPref(@"realAudio", YES);
     _adaptiveColor  = RHBoolPref(@"adaptiveColor", YES);
     _islandAvoid    = RHBoolPref(@"islandAvoid", YES);
+    _duoRing        = RHBoolPref(@"duoRing", YES);
+    _duoSize        = RHClamp(RHDoublePref(@"duoSize", 100), 70, 140);
+    _duoPercent     = RHBoolPref(@"duoPercent", YES);
+    _duoOffsetX     = RHClamp(RHDoublePref(@"duoOffsetX", 0), -30, 30);
 }
 - (void)writePosX:(double)x posY:(double)y {
     _posX = RHClamp(x, 0, 100);
@@ -696,6 +707,322 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @end
 
 // ---------------------------------------------------------------------------
+// Duo battery ring (restored v1.3.9, two-state layout from v1.3.2): our own take on the Duo status
+// ring — an open ring whose arc is the battery level, percentage
+// inside, Wi-Fi strength arcs or a 5G/4G label under it, and cellular
+// signal dots. When enabled it replaces the native
+// signal / Wi-Fi / battery / network-label status items: those views
+// are hooked (layoutSubviews) to capture their bar counts, frame and
+// foreground color, then faded to alpha 0 (layout space kept, ring
+// drawn over the same spot). Turning the switch off restores alpha 1
+// on every view we touched. The ring lives in its own touch-through
+// window, independent of the rhythm overlay, so both can run together
+// and the ring stays up even when the rhythm is hidden/paused.
+// All private class/selector access is objc_getClass +
+// respondsToSelector/KVC + @try/@catch guarded; anything not captured
+// is hidden rather than faked (no fake full bars).
+// ---------------------------------------------------------------------------
+
+@interface RHStatusRingView : UIView
+@property (nonatomic) double batteryLevel;   // 0-1, -1 unknown
+@property (nonatomic) BOOL charging;
+@property (nonatomic) BOOL lowPower;
+@property (nonatomic) BOOL showPercent;
+@property (nonatomic, strong) UIColor *foregroundColor;
+@property (nonatomic) NSInteger wifiBars;    // -1 unknown/hidden, 0-3
+@property (nonatomic) BOOL wifiConnected;
+@property (nonatomic) NSInteger cellularBars; // -1 unknown, 0-4 (SIM 1)
+@property (nonatomic) NSInteger cellularBars2; // -1 unknown, 0-4 (SIM 2)
+@property (nonatomic, copy) NSString *networkLabel; // @"5G"/@"4G"/... or nil
+@end
+
+@implementation RHStatusRingView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.opaque = NO;
+        self.userInteractionEnabled = NO;
+        _batteryLevel = -1;
+        _wifiBars = -1;
+        _cellularBars = -1;
+        _cellularBars2 = -1;
+        _foregroundColor = UIColor.whiteColor;
+    }
+    return self;
+}
+- (void)drawRect:(CGRect)rect {
+    // Reference style (v1.3.2): thick ring with a fixed opening at the
+    // top, battery percentage nested in the opening. Two layouts:
+    // Wi-Fi connected -> Wi-Fi symbol in the middle, dual-row signal
+    // dots at the bottom; no Wi-Fi -> dots in the middle, network
+    // label (5GA...) at the bottom. Remaining charge is the
+    // white/colored arc starting at
+    // the top-left edge of the opening and running counter-clockwise
+    // (left side first); the used portion continues as a grey arc to
+    // the top-right edge. No background fill.
+    CGFloat D = MIN(rect.size.width, rect.size.height);
+    if (D < 8) return;
+    CGPoint c = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+    UIColor *fg = self.foregroundColor ?: UIColor.whiteColor;
+    CGFloat lw = MAX(2.4, D * 0.105);
+    CGFloat radius = (D - lw) / 2.0 - 0.5;
+    double level = self.batteryLevel < 0 ? 0 : RHClamp(self.batteryLevel, 0, 1);
+    UIColor *arcColor = fg;
+    if (self.charging) arcColor = UIColor.systemGreenColor;
+    else if (level <= 0.20) arcColor = UIColor.systemRedColor;
+    else if (self.lowPower) arcColor = UIColor.systemYellowColor;
+    // Fixed ~64-degree opening centered at the top; drawable = 296 deg.
+    CGFloat gap = 64.0 * M_PI / 180.0;
+    CGFloat drawable = M_PI * 2 - gap;
+    CGFloat leftEdge = -M_PI_2 - gap / 2.0;   // top-left opening edge
+    CGFloat whiteSweep = (CGFloat)level * drawable;
+    // Used portion: grey arc from end of white arc to top-right edge.
+    if (whiteSweep < drawable - 0.01) {
+        UIBezierPath *grey = [UIBezierPath bezierPathWithArcCenter:c radius:radius
+            startAngle:leftEdge - whiteSweep
+            endAngle:leftEdge - drawable clockwise:NO];
+        grey.lineWidth = lw;
+        grey.lineCapStyle = kCGLineCapRound;
+        [[fg colorWithAlphaComponent:0.32] setStroke];
+        [grey stroke];
+    }
+    // Remaining charge: solid arc, left side first.
+    if (whiteSweep > 0.01) {
+        UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:c radius:radius
+            startAngle:leftEdge endAngle:leftEdge - whiteSweep clockwise:NO];
+        arc.lineWidth = lw;
+        arc.lineCapStyle = kCGLineCapRound;
+        [arcColor setStroke];
+        [arc stroke];
+    }
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGFloat top = c.y - D / 2.0;
+    // Percentage nested in the top opening (opening stays if hidden;
+    // a bolt shows there while charging with percent off).
+    if (self.showPercent) {
+        NSString *text = self.batteryLevel < 0 ? @"--"
+            : [NSString stringWithFormat:@"%d",
+               (int)lround(RHClamp(self.batteryLevel, 0, 1) * 100)];
+        UIFont *font = [UIFont systemFontOfSize:D * 0.29
+                                         weight:UIFontWeightBold];
+        NSDictionary *attrs = @{NSFontAttributeName: font,
+                                NSForegroundColorAttributeName: fg};
+        CGSize size = [text sizeWithAttributes:attrs];
+        [text drawAtPoint:CGPointMake(c.x - size.width / 2,
+                                      top + D * 0.185 - size.height / 2)
+           withAttributes:attrs];
+    } else if (self.charging) {
+        UIImage *bolt = [UIImage systemImageNamed:@"bolt.fill"];
+        if (bolt) {
+            CGFloat bs = D * 0.26;
+            UIImage *tinted = [bolt imageWithTintColor:UIColor.systemGreenColor
+                renderingMode:UIImageRenderingModeAlwaysOriginal];
+            [tinted drawInRect:CGRectMake(c.x - bs / 2,
+                top + D * 0.185 - bs / 2, bs, bs)];
+        }
+    }
+    // Two-state layout (v1.3.2, per the reference shots):
+    //   Wi-Fi connected: Wi-Fi symbol middle, signal dots bottom.
+    //   No Wi-Fi:        signal dots middle, network label bottom.
+    // Percentage stays nested in the top opening in both states.
+    // Switching is automatic: wifiConnected is refreshed on the
+    // update timer and drawRect re-runs, so no stale overlap.
+    BOOL wifi = self.wifiConnected;
+    // Signal dots: two rows of 4 (dual SIM). Second row only when a
+    // second SIM's bars were actually captured; with a single SIM
+    // captured, one row centered between the two row positions.
+    // No mirrored/fake second row.
+    if (self.cellularBars >= 0) {
+        CGFloat spacing = D * 0.135;
+        CGFloat dr = MAX(1.1, D * 0.040);
+        CGFloat x0 = c.x - spacing * 1.5;
+        BOOL dual = self.cellularBars2 >= 0;
+        NSInteger rows = dual ? 2 : 1;
+        for (NSInteger row = 0; row < rows; row++) {
+            NSInteger bars = row == 0 ? self.cellularBars : self.cellularBars2;
+            // Wi-Fi state: dots move to the bottom (rows at
+            // 0.675/0.775, single row 0.725). No-Wi-Fi: middle
+            // (0.425/0.545, single row 0.485).
+            CGFloat frac = wifi ? (dual ? (row == 0 ? 0.675 : 0.775) : 0.725)
+                                : (dual ? (row == 0 ? 0.425 : 0.545) : 0.485);
+            CGFloat y = top + D * frac;
+            for (NSInteger i = 0; i < 4; i++) {
+                UIColor *col = i < bars ? fg
+                               : [fg colorWithAlphaComponent:0.32];
+                [col setFill];
+                CGContextFillEllipseInRect(ctx,
+                    CGRectMake(x0 + spacing * i - dr, y - dr, dr * 2, dr * 2));
+            }
+        }
+    }
+    if (wifi) {
+        // Middle: Wi-Fi symbol (strength arcs when captured, plain
+        // symbol otherwise — never fake full strength).
+        CGFloat midY = top + D * 0.465;
+        if (self.wifiBars >= 0) {
+            CGFloat baseY = midY + D * 0.085;
+            for (NSInteger i = 0; i < 3; i++) {
+                CGFloat r = D * (0.060 + 0.052 * i);
+                UIBezierPath *fan = [UIBezierPath bezierPathWithArcCenter:
+                    CGPointMake(c.x, baseY) radius:r
+                    startAngle:-M_PI * 0.78 endAngle:-M_PI * 0.22 clockwise:YES];
+                fan.lineWidth = MAX(1.4, D * 0.052);
+                fan.lineCapStyle = kCGLineCapRound;
+                UIColor *col = i < self.wifiBars ? fg
+                               : [fg colorWithAlphaComponent:0.32];
+                [col setStroke];
+                [fan stroke];
+            }
+            [[fg colorWithAlphaComponent:self.wifiBars > 0 ? 1 : 0.32] setFill];
+            CGFloat dr = MAX(1.1, D * 0.036);
+            CGContextFillEllipseInRect(ctx, CGRectMake(c.x - dr, baseY - dr,
+                                                       dr * 2, dr * 2));
+        } else {
+            UIImage *wifiImg = [UIImage systemImageNamed:@"wifi"];
+            if (wifiImg) {
+                CGFloat w = D * 0.30;
+                UIImage *tinted = [wifiImg imageWithTintColor:fg
+                    renderingMode:UIImageRenderingModeAlwaysOriginal];
+                [tinted drawInRect:CGRectMake(c.x - w / 2, midY - w / 2, w, w)];
+            }
+        }
+    } else if (self.networkLabel.length) {
+        // Bottom: network label (5GA/5G/4G... captured value).
+        CGFloat bottomY = top + D * 0.745;
+        UIFont *font = [UIFont systemFontOfSize:D * 0.235
+                                         weight:UIFontWeightBold];
+        NSDictionary *attrs = @{NSFontAttributeName: font,
+                                NSForegroundColorAttributeName: fg};
+        CGSize size = [self.networkLabel sizeWithAttributes:attrs];
+        [self.networkLabel drawAtPoint:CGPointMake(c.x - size.width / 2,
+                                                   bottomY - size.height / 2)
+                        withAttributes:attrs];
+    }
+}
+@end
+
+// Captured native status-item state (written by the layout hooks).
+static __weak UIView *gRHDuoBatteryView;
+static __weak UIView *gRHDuoCellularView;
+static __weak UIView *gRHDuoCellularView2; // second SIM, same window
+static __weak UIView *gRHDuoWifiView;
+static NSInteger gRHDuoCellularBars = -1;
+static NSInteger gRHDuoCellularBars2 = -1;
+static NSInteger gRHDuoWifiBars = -1;
+static BOOL gRHDuoWifiPresent;      // wifi item exists & system-visible
+static NSString *gRHDuoNetworkLabel;
+static UIColor *gRHDuoForeground;
+static CGRect gRHDuoBatteryFrame;   // screen coords, CGRectZero unknown
+static CGFloat gRHDuoRightEdge;     // rightmost native item edge (screen coords), 0 unknown
+static NSHashTable<UIView *> *gRHDuoHiddenViews; // views we faded out
+
+static BOOL RHViewSystemVisible(UIView *view) {
+    // Visible per the system, ignoring the alpha we set ourselves.
+    if (!view || !view.window || view.window.hidden) return NO;
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden) return NO;
+    }
+    return YES;
+}
+
+static NSNumber *RHNumberForKeys(id obj, NSArray<NSString *> *keys) {
+    for (NSString *key in keys) {
+        @try {
+            id v = [obj valueForKey:key];
+            if ([v respondsToSelector:@selector(integerValue)]) return v;
+        } @catch (__unused NSException *e) {}
+    }
+    // Ivar scan fallback: names mentioning active/current bars.
+    // Walk the superclass chain too — the bar count ivar may live on
+    // _UIStatusBarSignalView while the instance is a cellular/wifi
+    // subclass. Total/maximum counts are excluded (not strength).
+    @try {
+        NSNumber *found = nil;
+        for (Class cls = [obj class]; cls && !found;
+             cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count && !found; i++) {
+            const char *name = ivar_getName(ivars[i]);
+            if (!name) continue;
+            NSString *n = [@(name) lowercaseString];
+            if ([n containsString:@"bar"] &&
+                ([n containsString:@"active"] ||
+                 [n containsString:@"current"] ||
+                 [n containsString:@"signal"] ||
+                 [n containsString:@"strength"] ||
+                 [n containsString:@"display"]) &&
+                ![n containsString:@"total"] &&
+                ![n containsString:@"max"]) {
+                @try {
+                    const char *type = ivar_getTypeEncoding(ivars[i]);
+                    if (type && type[0] == '@') {
+                        id v = object_getIvar(obj, ivars[i]);
+                        if ([v respondsToSelector:@selector(integerValue)]) found = v;
+                    } else if (type && (type[0] == 'q' || type[0] == 'l' ||
+                                        type[0] == 'i' || type[0] == 'Q' ||
+                                        type[0] == 'I')) {
+                        NSInteger v = *(NSInteger *)((char *)(__bridge void *)obj +
+                                                     ivar_getOffset(ivars[i]));
+                        if (v >= 0 && v <= 8) found = @(v);
+                    }
+                } @catch (__unused NSException *e) {}
+            }
+        }
+        if (ivars) free(ivars);
+        }
+        return found;
+    } @catch (__unused NSException *e) { return nil; }
+}
+
+static UIColor *RHStatusForegroundColor(UIView *view) {
+    @try {
+        id v = [view valueForKey:@"foregroundColor"];
+        if ([v isKindOfClass:[UIColor class]]) {
+            CGFloat a = 0;
+            if ([(UIColor *)v getRed:NULL green:NULL blue:NULL alpha:&a] && a > 0.05)
+                return v;
+        }
+    } @catch (__unused NSException *e) {}
+    UIColor *tint = view.tintColor;
+    if (tint) {
+        CGFloat r, g, b, a;
+        // Only trust near-grayscale tints (status bar fg is white/black;
+        // a saturated tint here is some other control's accent color).
+        if ([tint getRed:&r green:&g blue:&b alpha:&a] && a > 0.05 &&
+            fabs(r - g) < 0.08 && fabs(g - b) < 0.08) return tint;
+    }
+    return nil;
+}
+
+static NSString *RHStringViewText(UIView *view) {
+    for (NSString *key in @[@"text", @"attributedText"]) {
+        @try {
+            id v = [view valueForKey:key];
+            if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+            if ([v isKindOfClass:[NSAttributedString class]] &&
+                [[v string] length]) return [v string];
+        } @catch (__unused NSException *e) {}
+    }
+    return nil;
+}
+
+static BOOL RHIsNetworkLabel(NSString *text) {
+    if (!text.length) return NO;
+    NSString *t = [[text stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceCharacterSet] uppercaseString];
+    static NSSet<NSString *> *labels;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        labels = [NSSet setWithArray:@[@"5G", @"5GA", @"5G+", @"5GE", @"4G", @"LTE",
+            @"3G", @"2G", @"E", @"G", @"EDGE", @"GPRS", @"1X", @"EVDO",
+            @"UMTS", @"HSPA", @"HSDPA", @"HSUPA", @"CDMA", @"SOS"]];
+    });
+    return [labels containsObject:t];
+}
+
+
+// ---------------------------------------------------------------------------
 // Overlay controller
 // ---------------------------------------------------------------------------
 
@@ -713,6 +1040,8 @@ typedef NS_ENUM(NSInteger, RHDisplayState) {
 - (void)noteFrontDisplay:(id)display;
 - (void)noteCoverSheetVisible:(BOOL)visible controller:(id)controller;
 - (void)noteLockStateChanged;
+- (void)noteStatusItemView:(UIView *)view;
+- (void)updateDuoRing;
 @end
 
 // ---------------------------------------------------------------------------
@@ -750,6 +1079,19 @@ static void RHCoverWillDisappear(id self, SEL _cmd, BOOL animated) {
         ((void (*)(id, SEL, BOOL))gRHOrigCoverWillDisappear)(self, _cmd, animated);
     }
     @try { [[RHController shared] noteCoverSheetVisible:NO controller:self]; }
+    @catch (__unused NSException *e) {}
+}
+
+// Status-item layout hook (Duo ring): capture + fade native items.
+static NSMutableDictionary<NSString *, NSValue *> *gRHDuoOrigLayout;
+static void RHDuoLayoutSubviews(id self, SEL _cmd) {
+    IMP orig = NULL;
+    for (Class c = [self class]; c && !orig; c = class_getSuperclass(c)) {
+        NSValue *v = gRHDuoOrigLayout[NSStringFromClass(c)];
+        if (v) orig = (IMP)[v pointerValue];
+    }
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    @try { [[RHController shared] noteStatusItemView:self]; }
     @catch (__unused NSException *e) {}
 }
 
@@ -823,6 +1165,11 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     NSInteger _islandSide;      // sticky side while avoiding: -1 left, +1 right, 0 none
     BOOL _dragging;
     CFTimeInterval _lastIslandCheck;
+    UIWindow *_duoWindow;
+    RHStatusRingView *_duoView;
+    CTTelephonyNetworkInfo *_telephonyInfo;
+    CFTimeInterval _duoLastScan;
+    BOOL _duoWasEnabled;
 }
 + (instancetype)shared {
     static RHController *c;
@@ -841,6 +1188,14 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     [[RHPrefs shared] reload];
     [self setupMediaRemote];
     [self setupWindow];
+    [self setupDuoWindow];
+    UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateDuoRing)
+               name:UIDeviceBatteryLevelDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateDuoRing)
+               name:UIDeviceBatteryStateDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateDuoRing)
+               name:NSProcessInfoPowerStateDidChangeNotification object:nil];
 
     CFNotificationCenterAddObserver(
         CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
@@ -1053,6 +1408,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 - (void)visibilityTimerFired:(NSTimer *)timer {
     [self updateVisibility];
     [self updateIslandAvoidanceAnimated:YES];
+    [self updateDuoRing];
     // Background may change (wallpaper/app) while visible; the
     // sampler itself is throttled/cached.
     if (!_window.hidden && RHPrefs.shared.adaptiveColor) {
@@ -1889,6 +2245,368 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _islandOffsetX = target;
     _bgSampleTime = 0; // background changed under the rhythm; resample
 }
+// --- Duo battery ring (restored v1.3.9) ---
+
+- (void)setupDuoWindow {
+    CGRect screen = UIScreen.mainScreen.bounds;
+    UIWindowScene *scene = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
+    }
+    _duoWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                       : [[UIWindow alloc] initWithFrame:screen];
+    _duoWindow.frame = screen;
+    _duoWindow.windowLevel = UIWindowLevelStatusBar + 100;
+    _duoWindow.backgroundColor = UIColor.clearColor;
+    // Fully touch-through: the ring never blocks status bar / app taps.
+    _duoWindow.userInteractionEnabled = NO;
+    UIViewController *vc = [UIViewController new];
+    vc.view.backgroundColor = UIColor.clearColor;
+    vc.view.userInteractionEnabled = NO;
+    _duoWindow.rootViewController = vc;
+    _duoView = [[RHStatusRingView alloc] initWithFrame:CGRectZero];
+    [vc.view addSubview:_duoView];
+    _duoWindow.hidden = YES; // shown by updateDuoRing when enabled
+}
+
+- (void)installDuoHooks {
+    if (!gRHDuoOrigLayout) gRHDuoOrigLayout = [NSMutableDictionary dictionary];
+    if (!gRHDuoHiddenViews) gRHDuoHiddenViews = [NSHashTable weakObjectsHashTable];
+    for (NSString *name in @[@"_UIStatusBarCellularSignalView",
+                              @"_UIStatusBarSecondaryCellularSignalView",
+                              @"_UIStatusBarWifiSignalView",
+                              @"_UIStatusBarBatteryView",
+                              @"_UIStatusBarStringView"]) {
+        if (gRHDuoOrigLayout[name]) continue;
+        @try {
+            Class cls = objc_getClass(name.UTF8String);
+            if (!cls) continue;
+            IMP orig = NULL;
+            if (RHSwizzle(cls, @selector(layoutSubviews),
+                          (IMP)RHDuoLayoutSubviews, &orig) && orig) {
+                gRHDuoOrigLayout[name] = [NSValue valueWithPointer:(void *)orig];
+            }
+        } @catch (__unused NSException *e) {}
+    }
+}
+
+// Called from the status-item layout hooks and the hierarchy scan.
+// Captures bars/frame/color, then fades the native item out while
+// the ring is enabled (alpha, not hidden, so layout does not shift).
+- (void)noteStatusItemView:(UIView *)view {
+    if (![view isKindOfClass:[UIView class]]) return;
+    NSString *cls = NSStringFromClass([view class]);
+    // Name-contains matching: dual-SIM secondary items and subclass
+    // variants of the signal views must classify too, not only the
+    // exact primary class names.
+    BOOL isBattery = [cls containsString:@"Battery"] &&
+                     [cls containsString:@"StatusBar"];
+    BOOL isCellular = [cls containsString:@"Cellular"] &&
+                      [cls containsString:@"Signal"];
+    BOOL isWifi = ([cls containsString:@"Wifi"] ||
+                   [cls containsString:@"WiFi"]) &&
+                  [cls containsString:@"Signal"];
+    BOOL isString = [cls isEqualToString:@"_UIStatusBarStringView"];
+    if (!isBattery && !isCellular && !isWifi && !isString) return;
+    BOOL visible = RHViewSystemVisible(view);
+    if (visible && (isBattery || isCellular || isWifi || isString)) {
+        // v1.3.9: track the rightmost native item edge so the ring
+        // aligns with the status bar's right edge, not just battery.
+        CGRect rf = [view convertRect:view.bounds toView:nil];
+        rf.origin.x += view.window.frame.origin.x;
+        CGFloat screenW = UIScreen.mainScreen.bounds.size.width;
+        if (CGRectGetMaxX(rf) > screenW * 0.5 &&
+            CGRectGetMaxX(rf) <= screenW + 2) {
+            gRHDuoRightEdge = MAX(gRHDuoRightEdge, CGRectGetMaxX(rf));
+        }
+    }
+    UIColor *fg = RHStatusForegroundColor(view);
+    if (fg && visible) gRHDuoForeground = fg;
+    BOOL shouldFade = NO;
+    if (isBattery) {
+        if (visible) {
+            gRHDuoBatteryView = view;
+            CGRect f = [view convertRect:view.bounds toView:nil];
+            f.origin.x += view.window.frame.origin.x;
+            f.origin.y += view.window.frame.origin.y;
+            if (f.size.width > 4 && f.size.height > 4) gRHDuoBatteryFrame = f;
+        }
+        shouldFade = YES;
+    } else if (isCellular) {
+        if (visible) {
+            // Each cellular view is one SIM line: dual SIM shows two
+            // stacked native items (upper = data line, lower = other
+            // line); captured separately below by position so the
+            // ring's two dot rows are the two SIMs, never mirrored.
+            NSNumber *bars = RHNumberForKeys(view, @[@"numberOfActiveBars",
+                @"activeBars", @"signalStrengthBars", @"currentBars",
+                @"displayedBars", @"signalBars"]);
+            NSInteger b = bars ? (NSInteger)RHClamp(bars.integerValue, 0, 4) : -1;
+            if (view == gRHDuoCellularView2) {
+                if (b >= 0) gRHDuoCellularBars2 = b;
+            } else if (gRHDuoCellularView && view != gRHDuoCellularView &&
+                       gRHDuoCellularView.window == view.window &&
+                       RHViewSystemVisible(gRHDuoCellularView)) {
+                // A second cellular item in the same status bar: dual SIM.
+                CGRect f1 = [gRHDuoCellularView convertRect:gRHDuoCellularView.bounds toView:nil];
+                CGRect f2 = [view convertRect:view.bounds toView:nil];
+                if (fabs(CGRectGetMidX(f1) - CGRectGetMidX(f2)) > 3 ||
+                    fabs(CGRectGetMidY(f1) - CGRectGetMidY(f2)) > 3) {
+                    // Top row = the upper/left item for stable ordering.
+                    if (CGRectGetMidY(f2) < CGRectGetMidY(f1) - 3 ||
+                        (fabs(CGRectGetMidY(f2) - CGRectGetMidY(f1)) <= 3 &&
+                         CGRectGetMidX(f2) < CGRectGetMidX(f1))) {
+                        gRHDuoCellularView2 = gRHDuoCellularView;
+                        gRHDuoCellularBars2 = gRHDuoCellularBars;
+                        gRHDuoCellularView = view;
+                        if (b >= 0) gRHDuoCellularBars = b;
+                    } else {
+                        gRHDuoCellularView2 = view;
+                        if (b >= 0) gRHDuoCellularBars2 = b;
+                    }
+                } else {
+                    gRHDuoCellularView = view;
+                    if (b >= 0) gRHDuoCellularBars = b;
+                }
+            } else {
+                gRHDuoCellularView = view;
+                if (b >= 0) gRHDuoCellularBars = b;
+                if (gRHDuoCellularView2 &&
+                    gRHDuoCellularView2.window != view.window) {
+                    gRHDuoCellularView2 = nil;
+                    gRHDuoCellularBars2 = -1;
+                }
+            }
+        }
+        shouldFade = YES;
+    } else if (isWifi) {
+        gRHDuoWifiPresent = visible;
+        if (visible) {
+            gRHDuoWifiView = view;
+            NSNumber *bars = RHNumberForKeys(view, @[@"numberOfActiveBars",
+                @"activeBars", @"signalStrengthBars", @"currentBars",
+                @"displayedBars", @"signalBars"]);
+            if (bars) gRHDuoWifiBars = (NSInteger)RHClamp(bars.integerValue, 0, 3);
+        }
+        shouldFade = YES;
+    } else if (isString) {
+        NSString *text = RHStringViewText(view);
+        if (RHIsNetworkLabel(text)) {
+            if (visible) {
+                gRHDuoNetworkLabel =
+                    [[text stringByTrimmingCharactersInSet:
+                        NSCharacterSet.whitespaceCharacterSet] uppercaseString];
+            }
+            shouldFade = YES;
+        } else if (text.length && ![text containsString:@":"]) {
+            // Carrier name etc. on the right side; the clock (with a
+            // colon, on the left) and other left items stay untouched.
+            CGRect f = [view convertRect:view.bounds toView:nil];
+            CGFloat screenW = UIScreen.mainScreen.bounds.size.width;
+            if (f.origin.x > screenW * 0.55) shouldFade = YES;
+        }
+    }
+    if (!shouldFade) return;
+    if (RHPrefs.shared.duoRing) {
+        if (!gRHDuoHiddenViews) gRHDuoHiddenViews = [NSHashTable weakObjectsHashTable];
+        [gRHDuoHiddenViews addObject:view];
+        view.alpha = 0; // unconditional: no residual native icon (v1.3.9)
+    } else if ([gRHDuoHiddenViews containsObject:view]) {
+        view.alpha = 1;
+        [gRHDuoHiddenViews removeObject:view];
+    }
+}
+
+- (void)scanStatusItemViewsIn:(UIView *)root depth:(NSInteger)depth {
+    if (!root || depth > 14) return;
+    [self noteStatusItemView:root];
+    for (UIView *sub in root.subviews) {
+        [self scanStatusItemViewsIn:sub depth:depth + 1];
+    }
+}
+
+- (void)scanStatusWindows {
+    // Only status-bar-ish windows: scanning all of SpringBoard every
+    // tick would walk the whole icon hierarchy. The layout hooks do
+    // the steady-state work; this scan seeds capture on enable and
+    // re-seeds if the status items were recreated.
+    NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            [windows addObjectsFromArray:((UIWindowScene *)scene).windows];
+        }
+    }
+    if (!windows.count) {
+        @try { [windows addObjectsFromArray:UIApplication.sharedApplication.windows]; }
+        @catch (__unused NSException *e) {}
+    }
+    BOOL scanned = NO;
+    for (UIWindow *w in windows) {
+        if (w == _window || w == _duoWindow) continue;
+        NSString *cls = NSStringFromClass([w class]);
+        if ([cls containsString:@"StatusBar"] ||
+            (w.windowLevel >= UIWindowLevelStatusBar &&
+             w.windowLevel < UIWindowLevelStatusBar + 9000)) {
+            [self scanStatusItemViewsIn:w depth:0];
+            scanned = YES;
+        }
+    }
+    if (!scanned) {
+        // Fallback: one full scan (enable-time only, throttled by caller).
+        for (UIWindow *w in windows) {
+            if (w == _window || w == _duoWindow) continue;
+            [self scanStatusItemViewsIn:w depth:0];
+        }
+    }
+}
+
+- (NSString *)duoNetworkLabelFromTelephony {
+    @try {
+        if (!_telephonyInfo) _telephonyInfo = [CTTelephonyNetworkInfo new];
+        NSDictionary<NSString *, NSString *> *tech =
+            _telephonyInfo.serviceCurrentRadioAccessTechnology;
+        for (NSString *value in tech.allValues) {
+            if (![value isKindOfClass:[NSString class]]) continue;
+            if ([value containsString:@"NR"]) return @"5G";
+            if ([value containsString:@"LTE"]) return @"4G";
+            if ([value containsString:@"WCDMA"] ||
+                [value containsString:@"HSDPA"] ||
+                [value containsString:@"HSUPA"] ||
+                [value containsString:@"EVDO"] ||
+                [value containsString:@"eHRPD"]) return @"3G";
+            if ([value containsString:@"GPRS"] ||
+                [value containsString:@"Edge"] ||
+                [value containsString:@"CDMA1x"]) return @"2G";
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
+- (BOOL)duoWifiAssociated {
+    if (gRHDuoWifiPresent) return YES;
+    @try {
+        Class cls = objc_getClass("SBWiFiManager");
+        if (!cls) return NO;
+        id mgr = nil;
+        if ([cls respondsToSelector:@selector(sharedInstance)]) {
+            mgr = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstance));
+        }
+        if (!mgr) return NO;
+        for (NSString *name in @[@"isAssociated", @"isWiFiAssociated",
+                                  @"isWifiAssociated"]) {
+            SEL sel = NSSelectorFromString(name);
+            if ([mgr respondsToSelector:sel]) {
+                return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, sel);
+            }
+        }
+        if ([mgr respondsToSelector:@selector(currentNetworkName)]) {
+            id ssid = ((id (*)(id, SEL))objc_msgSend)(mgr,
+                        @selector(currentNetworkName));
+            return [ssid isKindOfClass:[NSString class]] && [ssid length] > 0;
+        }
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
+
+- (void)restoreDuoHiddenViews {
+    for (UIView *view in [gRHDuoHiddenViews allObjects]) {
+        view.alpha = 1;
+    }
+    [gRHDuoHiddenViews removeAllObjects];
+}
+
+- (void)updateDuoRing {
+    RHPrefs *p = RHPrefs.shared;
+    if (!_duoWindow) return;
+    if (!p.duoRing) {
+        _duoWasEnabled = NO;
+        _duoWindow.hidden = YES;
+        [self restoreDuoHiddenViews]; // native items back at once
+        return;
+    }
+    [self installDuoHooks];
+    if (!_duoWasEnabled) { _duoWasEnabled = YES; _duoLastScan = 0; }
+    CFTimeInterval now = CACurrentMediaTime();
+    // Re-scan status windows periodically while the ring is on:
+    // seeds capture on enable and keeps both dual-SIM cellular
+    // views (and battery/wifi) captured even if a layout hook was
+    // missed or the status items were recreated. The scan walks
+    // status-bar windows only and noteStatusItemView ignores
+    // non-visible items for capture, so this stays cheap.
+    if (now - _duoLastScan > 2.0) {
+        _duoLastScan = now;
+        [self scanStatusWindows];
+    }
+    // Status bar hidden (fullscreen video etc.): ring hides with it.
+    BOOL statusVisible = YES;
+    if (gRHDuoBatteryView) {
+        statusVisible = RHViewSystemVisible(gRHDuoBatteryView) &&
+                        gRHDuoBatteryView.window.alpha > 0.05;
+        CGRect f = gRHDuoBatteryFrame;
+        if (!CGRectIsEmpty(f) &&
+            (f.origin.y < -20 ||
+             f.origin.y > UIScreen.mainScreen.bounds.size.height)) {
+            statusVisible = NO;
+        }
+    }
+    _duoWindow.hidden = !statusVisible;
+    if (!statusVisible) return;
+    UIDevice *device = UIDevice.currentDevice;
+    device.batteryMonitoringEnabled = YES;
+    _duoView.batteryLevel = device.batteryLevel; // -1 unknown
+    UIDeviceBatteryState state = device.batteryState;
+    _duoView.charging = state == UIDeviceBatteryStateCharging ||
+                        state == UIDeviceBatteryStateFull;
+    _duoView.lowPower = NSProcessInfo.processInfo.lowPowerModeEnabled;
+    _duoView.showPercent = p.duoPercent;
+    _duoView.cellularBars = gRHDuoCellularBars;
+    _duoView.cellularBars2 = gRHDuoCellularBars2;
+    if (gRHDuoWifiView) gRHDuoWifiPresent = RHViewSystemVisible(gRHDuoWifiView);
+    if (gRHDuoCellularView && !RHViewSystemVisible(gRHDuoCellularView)) {
+        gRHDuoCellularBars = -1; // e.g. airplane mode: hide dots
+        _duoView.cellularBars = -1;
+    }
+    if (gRHDuoCellularView2 &&
+        (!RHViewSystemVisible(gRHDuoCellularView2) ||
+         gRHDuoCellularView2.window != gRHDuoCellularView.window)) {
+        gRHDuoCellularBars2 = -1;
+        _duoView.cellularBars2 = -1;
+    }
+    BOOL wifi = [self duoWifiAssociated];
+    _duoView.wifiConnected = wifi;
+    _duoView.wifiBars = wifi ? gRHDuoWifiBars : -1; // -1: symbol only
+    if (!wifi) gRHDuoWifiBars = -1; // no stale Wi-Fi strength after disconnect
+    _duoView.networkLabel = gRHDuoNetworkLabel ?:
+                            [self duoNetworkLabelFromTelephony];
+    if (gRHDuoForeground) {
+        _duoView.foregroundColor = gRHDuoForeground;
+    } else {
+        UIUserInterfaceStyle style = _duoWindow.traitCollection.userInterfaceStyle;
+        _duoView.foregroundColor = style == UIUserInterfaceStyleDark
+            ? UIColor.whiteColor : UIColor.blackColor;
+    }
+    // Geometry: 34pt base ring (reference proportion), right edge aligned with the native
+    // battery item when captured, else a fixed top-right fallback.
+    CGRect screen = UIScreen.mainScreen.bounds;
+    CGFloat D = 34.0 * (CGFloat)p.duoSize / 100.0;
+    CGFloat centerX, centerY;
+    CGRect bf = gRHDuoBatteryFrame;
+    if (!CGRectIsEmpty(bf) && bf.origin.x > screen.size.width * 0.4) {
+        // v1.3.9: align ring right edge with the rightmost native
+        // item (battery is normally rightmost; fall back to it).
+        CGFloat rightEdge = MAX(CGRectGetMaxX(bf), gRHDuoRightEdge);
+        centerX = rightEdge - D / 2.0 + (CGFloat)p.duoOffsetX;
+        centerY = CGRectGetMidY(bf);
+    } else {
+        centerX = screen.size.width - 16.0 - D / 2.0 + (CGFloat)p.duoOffsetX;
+        centerY = screen.size.width > screen.size.height ? 20.0 : 30.0;
+    }
+    centerX = RHClamp(centerX, D / 2.0, screen.size.width - D / 2.0);
+    _duoWindow.frame = screen;
+    _duoView.frame = CGRectMake(centerX - D / 2.0, centerY - D / 2.0, D, D);
+    [_duoView setNeedsDisplay];
+}
+
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
     CGRect screen = UIScreen.mainScreen.bounds;
@@ -1926,6 +2644,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     [self updateVisibility];
     [self updateRealAudioPlayback];
     [self updateIslandAvoidanceAnimated:YES];
+    [self updateDuoRing];
 }
 
 - (void)updateVisibility {
