@@ -1352,18 +1352,21 @@ typedef struct {
 @end
 
 @implementation RHWindow
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+// v1.4.8: the window itself is now only as large as the rhythm
+// (+14pt grab margin) and the particle layer lives in its own
+// interaction-disabled window, so touches outside the rhythm never
+// reach this window at all. hitTest/pointInside stay as a second
+// line of defence: claim only the rhythm, pass everything else.
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     if (!self.dragEnabled || self.hidden || !self.rhythmView ||
         self.rhythmView.hidden || self.rhythmView.alpha < 0.01) {
-        return nil;
+        return NO;
     }
-    CGRect frame = [self convertRect:self.rhythmView.frame
-                            fromView:self.rhythmView.superview];
-    // Slightly expand the grab area so the rhythm is easy to catch.
-    if (CGRectContainsPoint(CGRectInset(frame, -14, -14), point)) {
-        return self.rhythmView;
-    }
-    return nil;
+    return CGRectContainsPoint(self.bounds, point);
+}
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (![self pointInside:point withEvent:event]) return nil;
+    return self.rhythmView;
 }
 @end
 
@@ -1456,6 +1459,7 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
 
 @implementation RHController {
     RHWindow *_window;
+    UIWindow *_particleWindow; // v1.4.8: interaction-disabled
     RHView *_view;
     RHParticleView *_particleView;
     id _mshfConfig;        // MSHFConfig (libmitsuha6), if installed
@@ -1805,24 +1809,37 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
         if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
     }
-    _window = scene ? [[RHWindow alloc] initWithWindowScene:scene]
-                    : [[RHWindow alloc] initWithFrame:screen];
-    _window.frame = screen;
-    _window.windowLevel = UIWindowLevelStatusBar + 9000;
-    _window.backgroundColor = UIColor.clearColor;
-    // Interaction stays enabled so hitTest can claim touches on the
-    // rhythm view; RHWindow returns nil everywhere else (passthrough).
-    _window.userInteractionEnabled = YES;
-    _window.dragEnabled = YES;
-
-    UIViewController *vc = [UIViewController new];
-    vc.view.backgroundColor = UIColor.clearColor;
-    vc.view.userInteractionEnabled = YES;
-    _window.rootViewController = vc;
-
+    // v1.4.8 touch passthrough: particles get their own window with
+    // interaction fully disabled, so the large particle area can
+    // never swallow home-screen/App touches. The rhythm window is
+    // shrunk to the rhythm frame + 14pt grab margin (set in
+    // setRhythmScreenFrame:), so buttons behind/around it stay
+    // tappable; only the rhythm itself claims touches for dragging.
+    _particleWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                            : [[UIWindow alloc] initWithFrame:screen];
+    _particleWindow.frame = screen;
+    _particleWindow.windowLevel = UIWindowLevelStatusBar + 8999;
+    _particleWindow.backgroundColor = UIColor.clearColor;
+    _particleWindow.userInteractionEnabled = NO;
+    UIViewController *pvc = [UIViewController new];
+    pvc.view.backgroundColor = UIColor.clearColor;
+    pvc.view.userInteractionEnabled = NO;
+    _particleWindow.rootViewController = pvc;
     _particleView = [[RHParticleView alloc] initWithFrame:CGRectZero];
     _particleView.userInteractionEnabled = NO; // touches pass through
-    [vc.view addSubview:_particleView];
+    [pvc.view addSubview:_particleView];
+
+    _window = scene ? [[RHWindow alloc] initWithWindowScene:scene]
+                    : [[RHWindow alloc] initWithFrame:CGRectZero];
+    _window.frame = CGRectZero;
+    _window.windowLevel = UIWindowLevelStatusBar + 9000;
+    _window.backgroundColor = UIColor.clearColor;
+    _window.userInteractionEnabled = YES;
+    _window.dragEnabled = YES;
+    UIViewController *vc = [UIViewController new];
+    vc.view.backgroundColor = UIColor.clearColor;
+    vc.view.userInteractionEnabled = NO; // only _view claims touches
+    _window.rootViewController = vc;
     _view = [[RHView alloc] initWithFrame:CGRectZero];
     _view.userInteractionEnabled = YES;
     [vc.view addSubview:_view];
@@ -1832,7 +1849,17 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
     [_view addGestureRecognizer:pan];
 
+    _particleWindow.hidden = NO;
     _window.hidden = NO;
+}
+// Rhythm frame in screen coordinates (window frame minus margin).
+- (CGRect)rhythmScreenFrame {
+    return CGRectInset(_window.frame, 14, 14);
+}
+- (void)setRhythmScreenFrame:(CGRect)frame {
+    _window.frame = CGRectInset(frame, -14, -14);
+    _view.frame = CGRectMake(14, 14, frame.size.width, frame.size.height);
+    [self syncParticleFrame];
 }
 
 - (UIColor *)resolvedColor {
@@ -2270,7 +2297,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     if (!p.adaptiveColor) return -1;
     RHDisplayState state = [self currentDisplayState];
     CFTimeInterval now = CACurrentMediaTime();
-    CGRect frame = _view.frame;
+    CGRect frame = [self rhythmScreenFrame];
     BOOL frameMoved = fabs(frame.origin.x - _bgSampleFrame.origin.x) > 8 ||
                       fabs(frame.origin.y - _bgSampleFrame.origin.y) > 8 ||
                       fabs(frame.size.width - _bgSampleFrame.size.width) > 8 ||
@@ -2563,11 +2590,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
              usingSpringWithDamping:0.86 initialSpringVelocity:0.4
                             options:UIViewAnimationOptionBeginFromCurrentState |
                                     UIViewAnimationOptionAllowUserInteraction
-                         animations:^{ self->_view.frame = frame; [self syncParticleFrame]; }
+                         animations:^{ [self setRhythmScreenFrame:frame]; }
                          completion:nil];
     } else {
-        _view.frame = frame;
-        [self syncParticleFrame];
+        [self setRhythmScreenFrame:frame];
     }
     _islandOffsetX = target;
     _bgSampleTime = 0; // background changed under the rhythm; resample
@@ -2577,13 +2603,14 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 // bubbles can rise 3-4x the rhythm height. hitTest only ever
 // claims _view, so the extension never blocks home-screen touches.
 - (void)syncParticleFrame {
-    if (!_particleView || !_view) return;
-    CGRect f = _view.frame;
+    if (!_particleView || !_view || !_particleWindow) return;
+    CGRect f = [self rhythmScreenFrame];
     CGFloat up = MAX(f.size.height * 3.4, 340);
     f.origin.y -= up;
     f.size.height += up + f.size.height * 1.8;
-    _particleView.frame = f;
-    _particleView.rhythmHeight = _view.frame.size.height;
+    _particleWindow.frame = f;
+    _particleView.frame = _particleWindow.bounds;
+    _particleView.rhythmHeight = [self rhythmScreenFrame].size.height;
     _particleView.rhythmTop = up;
 }
 - (void)applyPrefs {
@@ -2594,7 +2621,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     CGFloat cx = screen.size.width * (CGFloat)p.posX / 100.0;
     CGFloat cy = screen.size.height * (CGFloat)p.posY / 100.0;
     _baseFrame = CGRectMake(cx - w / 2, cy - h / 2, w, h);
-    _view.frame = CGRectOffset(_baseFrame, _islandOffsetX, 0);
+    [self setRhythmScreenFrame:CGRectOffset(_baseFrame, _islandOffsetX, 0)];
     _view.style = p.style;
     _view.mirror = p.mirror;
     _view.rainbow = [p.color isEqualToString:@"rainbow"];
@@ -2631,7 +2658,9 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     // Always directly draggable on the home screen (no settings toggle
     // needed); RHWindow hitTest passes all other touches through.
     _window.userInteractionEnabled = YES;
-    _window.rootViewController.view.userInteractionEnabled = YES;
+    _window.rootViewController.view.userInteractionEnabled = NO;
+    _particleWindow.userInteractionEnabled = NO;
+    _particleView.userInteractionEnabled = NO;
     _view.userInteractionEnabled = YES;
     _window.dragEnabled = p.enabled;
     [self applyAdaptiveAppearance];
@@ -2659,7 +2688,11 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                          p.particlesAlways);
     _view.hidden = !rhythmShow;
     _particleView.hidden = !particleShow;
-    _window.hidden = !(rhythmShow || particleShow);
+    // v1.4.8: resident-effects-only hides the rhythm window
+    // entirely, so every touch passes through.
+    _window.hidden = !rhythmShow;
+    _window.dragEnabled = rhythmShow;
+    _particleWindow.hidden = !particleShow;
     _link.paused = !(rhythmShow || particleShow);
     // v1.4.7 perf: 60 fps only while music plays; resident/paused
     // ambient animation runs at 30 fps (half the draw cost).
@@ -2746,11 +2779,11 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     if (!RHPrefs.shared.enabled) return;
     if (pan.state == UIGestureRecognizerStateBegan) {
         _dragging = YES; // avoidance pauses while dragging
-        [_view.layer removeAllAnimations];
+        [_window.layer removeAllAnimations];
     }
-    CGPoint translation = [pan translationInView:_window];
-    _view.center = CGPointMake(_view.center.x + translation.x,
-                               _view.center.y + translation.y);
+    CGPoint translation = [pan translationInView:_window.superview ?: _window];
+    _window.center = CGPointMake(_window.center.x + translation.x,
+                                 _window.center.y + translation.y);
     [self syncParticleFrame];
     [pan setTranslation:CGPointZero inView:_window];
     if (pan.state == UIGestureRecognizerStateEnded ||
@@ -2760,8 +2793,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         // Save the baseline position: subtract the temporary
         // horizontal avoidance offset so repeated drags cannot
         // drift sideways.
-        double x = (_view.center.x - _islandOffsetX) / screen.size.width * 100.0;
-        double y = _view.center.y / screen.size.height * 100.0;
+        double x = (_window.center.x - _islandOffsetX) / screen.size.width * 100.0;
+        double y = _window.center.y / screen.size.height * 100.0;
         [RHPrefs.shared writePosX:x posY:y];
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
