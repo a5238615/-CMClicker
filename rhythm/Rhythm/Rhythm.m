@@ -1496,7 +1496,7 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
 }
 
 @implementation RHController {
-    CALayer *_containerLayerLayer; // v1.5.4: sublayer of host window layer
+    CALayer *_containerLayer; // v1.5.4: sublayer of host window layer
     NSString *_mountHostClass; // last host class written to mountStatus pref
     __weak UIWindow *_hostWindow;
     CGRect _currentFrame;  // rhythm frame in screen coordinates
