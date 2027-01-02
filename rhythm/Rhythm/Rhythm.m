@@ -1,4 +1,11 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
+// v1.5.1: particle window clipped to the screen and rhythmTop /
+// rhythmLeft derived from the actual (clipped) window origin.
+// Previously a rhythm near the top pushed the particle window
+// origin above the screen; the system clamped the window back
+// on-screen while the internal offset stayed large, so every
+// effect spawned a whole block below the rhythm. The downward
+// fall-zone extension is gone (all styles trigger upward).
 // v1.5.0: second independent rhythm module (module2Enabled, m2*
 // keys, own position/size/style/color/glass/particles/drag/
 // avoidance); avoidance no longer fights dragging (paused while
@@ -977,7 +984,8 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 // Particle effects (v1.4.5-v1.4.7): a touch-transparent sibling
 // layer under the rhythm view, extended upward 3.4x the rhythm
 // height (rhythmTop = upward extension) so every style can rise
-// 2-3x the rhythm height (bubbles 3-4x), downward 1.8x spare.
+// 2-3x the rhythm height (bubbles 3-4x); window clipped to the
+// screen with offsets derived from the clipped origin (v1.5.1).
 // Same displayLink frame (controller calls setNeedsDisplay in
 // tick:), pooled particles capped at 100, no extra timers.
 // 7 styles, all triggered upward from the rhythm tops:
@@ -1007,7 +1015,9 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic) BOOL playing;
 @property (nonatomic) BOOL constantRate;       // resident mode, no music: moderate steady spawn
 @property (nonatomic) CGFloat rhythmHeight;    // rhythm height within the layer
+@property (nonatomic) CGFloat rhythmWidth;     // rhythm width within the layer
 @property (nonatomic) CGFloat rhythmTop;       // y of rhythm top within the layer
+@property (nonatomic) CGFloat rhythmLeft;      // x of rhythm left within the layer
 - (void)clearParticles;
 - (BOOL)hasParticles;
 @end
@@ -1138,6 +1148,7 @@ typedef struct {
     double frac = count > 1 ? (double)best / (double)(count - 1) : 0.5;
     if (self.style == 7) frac = fabs(frac - 0.5) * 2.0;
     CGPoint top = [self topPointForIndex:best count:count width:w height:h level:bestLevel];
+    top.x += self.rhythmLeft;
     top.y += self.rhythmTop;
     double speedK = RHClamp(self.particlesSpeed, 50, 200) / 100.0;
     double sizeK = RHClamp(self.particlesSize, 50, 200) / 100.0;
@@ -1211,7 +1222,9 @@ typedef struct {
     CFTimeInterval now = CACurrentMediaTime();
     double dt = _lastTime ? MIN(0.05, MAX(0.0, now - _lastTime)) : 0.016;
     _lastTime = now;
-    CGFloat w = rect.size.width;
+    // Spawn geometry uses the rhythm's own width (the layer is
+    // wider: side room for sparks/meteors), offset by rhythmLeft.
+    CGFloat w = self.rhythmWidth > 0 ? self.rhythmWidth : rect.size.width;
     CGFloat h = self.rhythmHeight > 0 ? self.rhythmHeight : rect.size.height;
     double speedK = RHClamp(self.particlesSpeed, 50, 200) / 100.0;
     // Spawn while playing (rate scales with density and energy), or
@@ -1254,7 +1267,7 @@ typedef struct {
         double rot = pt->rot + pt->vr * dt;
         pt->age = age; pt->x = x; pt->y = y; pt->vy = vy; pt->rot = rot;
         if (age >= life || y > rect.size.height + 14 || y < -30 ||
-            x < -90 || x > w + 90) {
+            x < -90 || x > rect.size.width + 90) {
             _pool[pi] = _pool[--_poolCount]; // swap-remove
             continue;
         }
@@ -2840,31 +2853,58 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _islandOffsetX2 = target;
 }
 
-// Particle layer follows the rhythm frame, extended downward by
-// 1.8x the rhythm height for the fall zone and upward by 3.4x so
-// bubbles can rise 3-4x the rhythm height. hitTest only ever
-// claims _view, so the extension never blocks home-screen touches.
+// Particle layer follows the rhythm frame, extended upward by
+// 3.4x the rhythm height (min 340pt) so bubbles can rise 3-4x,
+// sideways by 72pt for sparks/meteors, and only 12pt below the
+// rhythm bottom (every style triggers upward; the old 1.8x
+// downward fall zone is gone).
+//
+// v1.5.1 alignment fix: the window is CLIPPED to the screen and
+// rhythmTop/rhythmLeft are derived from the clipped origin.
+// Before, a rhythm near the top (e.g. in the status bar) gave
+// the window a negative origin; the system clamped the window
+// back on-screen but rhythmTop stayed at the full upward
+// extension, so every particle spawned that far BELOW the
+// rhythm — a whole block of effects under it, over the buttons.
+- (void)syncParticleWindow:(UIWindow *)win
+                      view:(RHParticleView *)pv
+                    rhythm:(CGRect)r {
+    if (!win || !pv) return;
+    CGRect screen = UIScreen.mainScreen.bounds;
+    CGFloat up = MAX(r.size.height * 3.4, 340);
+    CGFloat side = 72;
+    CGFloat x0 = MAX(screen.origin.x, r.origin.x - side);
+    CGFloat x1 = MIN(screen.origin.x + screen.size.width,
+                     r.origin.x + r.size.width + side);
+    CGFloat y0 = MAX(screen.origin.y, r.origin.y - up);
+    CGFloat y1 = MIN(screen.origin.y + screen.size.height,
+                     r.origin.y + r.size.height + 12);
+    if (x1 <= x0 || y1 <= y0) { // rhythm fully off-screen: degenerate
+        x0 = r.origin.x; x1 = r.origin.x + r.size.width;
+        y0 = r.origin.y; y1 = r.origin.y + r.size.height;
+    }
+    win.frame = CGRectMake(x0, y0, x1 - x0, y1 - y0);
+    pv.frame = win.bounds;
+    pv.rhythmTop = r.origin.y - y0;
+    pv.rhythmLeft = r.origin.x - x0;
+    pv.rhythmWidth = r.size.width;
+    pv.rhythmHeight = r.size.height;
+    // Decorative only: never claim a touch, in any mode.
+    win.userInteractionEnabled = NO;
+    win.rootViewController.view.userInteractionEnabled = NO;
+    pv.userInteractionEnabled = NO;
+}
 - (void)syncParticleFrame {
     if (!_particleView || !_view || !_particleWindow) return;
-    CGRect f = [self rhythmScreenFrame];
-    CGFloat up = MAX(f.size.height * 3.4, 340);
-    f.origin.y -= up;
-    f.size.height += up + f.size.height * 1.8;
-    _particleWindow.frame = f;
-    _particleView.frame = _particleWindow.bounds;
-    _particleView.rhythmHeight = [self rhythmScreenFrame].size.height;
-    _particleView.rhythmTop = up;
+    [self syncParticleWindow:_particleWindow
+                        view:_particleView
+                      rhythm:[self rhythmScreenFrame]];
 }
 - (void)syncParticleFrame2 {
     if (!_particleView2 || !_view2 || !_particleWindow2) return;
-    CGRect f = [self rhythmScreenFrame2];
-    CGFloat up = MAX(f.size.height * 3.4, 340);
-    f.origin.y -= up;
-    f.size.height += up + f.size.height * 1.8;
-    _particleWindow2.frame = f;
-    _particleView2.frame = _particleWindow2.bounds;
-    _particleView2.rhythmHeight = [self rhythmScreenFrame2].size.height;
-    _particleView2.rhythmTop = up;
+    [self syncParticleWindow:_particleWindow2
+                        view:_particleView2
+                      rhythm:[self rhythmScreenFrame2]];
 }
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
