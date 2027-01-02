@@ -1,4 +1,14 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
+// v1.5.7: in-app passthrough fix. v1.5.6's higher SpringBoard
+// host window restored "always show" inside apps but swallowed
+// touches there (same class of problem as the status-bar
+// window); the desktop main-window mount passed through fine.
+// v1.5.7 keeps home/lock on the main window untouched and,
+// only for scope=always with a foreground app, moves the
+// container into a dedicated RHPassthroughWindow: hitTest
+// returns nil, pointInside returns NO, interaction disabled
+// on window/root VC/container/subviews, never made key (shown
+// via hidden=NO only), level just below the status bar.
 // v1.5.6: "always show" fix. v1.5.5 (UIView container in
 // the SpringBoard MAIN window) is verified on device: no
 // crash, no touch blocking, home/lock fine — but a
@@ -1380,20 +1390,42 @@ typedef struct {
 @end
 
 // ---------------------------------------------------------------------------
-// Mounting (v1.5.6): Rhythm creates no window of its own.
-// Interaction-disabled windows (v1.5.2) and non-interactive
-// subviews in the status-bar window (v1.5.3) both still
-// blocked taps on the user's device; pure CALayer rendering
-// (v1.5.4) crashed SpringBoard into Safe Mode. v1.5.5's
+// Mounting (v1.5.7): home/lock keep the v1.5.5 mount — a
 // plain non-interactive UIView container in the SpringBoard
-// MAIN window is device-verified for passthrough, so home
-// and lock keep that exact mount. Only scope=always with a
-// foreground app (whose scene composites above the main
-// window) migrates the container to a higher full-screen
-// SpringBoard window; see -hostWindowForMountState:scope:
-// and -ensureMounted. No makeKeyAndVisible, no dragging;
-// sliders set the position.
+// MAIN window, device-verified for passthrough; do not
+// change that path. Scope=always with a foreground app
+// needs a host above the app scene: v1.5.3's status-bar
+// window and v1.5.6's higher SpringBoard window both
+// swallowed touches inside apps despite interaction being
+// disabled, and pure CALayer rendering (v1.5.4) crashed
+// SpringBoard into Safe Mode. So only that one state uses
+// Rhythm's own dedicated passthrough window (below):
+// hitTest -> nil, pointInside -> NO, interaction disabled
+// at every level, never made key, shown with hidden=NO
+// only, level just below the status bar so it composites
+// above the app scene but under system status items. The
+// single container migrates between the main window and
+// this window; the passthrough window is hidden whenever
+// it is not the host. See -mainHostWindow,
+// -passthroughWindowWithScene: and -ensureMounted. No
+// dragging; sliders set the position.
 // ---------------------------------------------------------------------------
+
+// Dedicated passthrough window, used ONLY while
+// scope=always and an app is foreground. It must never
+// take a touch: hit testing is refused outright, not
+// merely disabled, and it is never made key.
+@interface RHPassthroughWindow : UIWindow
+@end
+
+@implementation RHPassthroughWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return nil;
+}
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return NO;
+}
+@end
 
 // ---------------------------------------------------------------------------
 // Overlay controller
@@ -1483,7 +1515,8 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
 }
 
 @implementation RHController {
-    UIView *_container; // non-interactive; host switches by state (v1.5.6)
+    UIView *_container; // non-interactive; host switches by state (v1.5.7)
+    RHPassthroughWindow *_passthroughWindow; // scope=always + app only
     NSString *_mountDiag; // last diagnostic written to mountStatus
     BOOL _mounting; // reentrancy guard for -ensureMounted
     __weak UIWindow *_hostWindow;
@@ -1853,8 +1886,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     if (_container) return; // build once; re-entry must not stack views
     // One non-interactive container holding both modules'
     // particle + rhythm views, mounted by -ensureMounted
-    // (main window; higher window only for always+app).
-    // No own UIWindow.
+    // (main window; dedicated passthrough window only for
+    // always+app).
     _container = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
     _container.backgroundColor = UIColor.clearColor;
     _container.userInteractionEnabled = NO;
@@ -1877,41 +1910,22 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     [self ensureMounted];
 }
 
-// Pick the host window for the current display state/scope.
-//
-// Home/lock (and every non-"always" scope): exactly the
-// v1.5.5 mount — the lowest-level full-screen window (the
-// SpringBoard main window), device-verified not to block
-// touches. Do not change this path.
-//
-// Scope=always + foreground app: the app scene composites
-// above the main window, so the container must move to a
-// higher full-screen SpringBoard window to stay visible.
-// Candidates must be visible, full-screen, and strictly
-// above the main window's level; the status-bar window is
-// excluded (v1.5.3: its touch routing intercepted taps over
-// apps even with interaction disabled), as are the system
-// aperture (Dynamic Island), keyboard/input and debug
-// windows. Among candidates prefer known SpringBoard-family
-// windows (SB/CS/CCUI/Banner/HUD/Alert/CoverSheet class
-// names), then the highest windowLevel. No candidate ->
-// fall back to the main window (passthrough / no crash
-// first; the diagnostic line says so).
-//
-// *modeOut (optional) receives a short Chinese mode label
-// for the mount diagnostic: 主窗口 / App高层 / 回退主窗口.
-- (UIWindow *)hostWindowForMountState:(RHDisplayState)state
-                                scope:(NSInteger)scope
-                                 mode:(NSString **)modeOut {
-    if (modeOut) *modeOut = @"主窗口";
+// The SpringBoard main window: the lowest-level full-screen
+// window, excluding the status-bar window (v1.5.3: its
+// touch routing intercepted taps), the system aperture
+// (Dynamic Island), keyboard/input and debug windows, and
+// Rhythm's own passthrough window. This is the v1.5.5
+// home/lock mount, device-verified for passthrough; do
+// not change this selection. Falls back to the key window
+// only if no full-screen candidate exists.
+- (UIWindow *)mainHostWindow {
     CGRect screen = UIScreen.mainScreen.bounds;
     if (screen.size.width <= 0 || screen.size.height <= 0) return nil;
-    BOOL wantHigh = (scope == 2 && state == RHDisplayStateApp);
-    UIWindow *main = nil, *key = nil, *high = nil;
-    double highScore = -1e18;
+    UIWindow *main = nil, *key = nil;
     @try {
         for (UIWindow *win in UIApplication.sharedApplication.windows) {
             if (!win || win.hidden || win.alpha < 0.01) continue;
+            if ([win isKindOfClass:RHPassthroughWindow.class]) continue;
             NSString *cls = NSStringFromClass(win.class);
             if ([cls containsString:@"SystemAperture"]) continue;
             if ([cls containsString:@"StatusBar"]) continue;
@@ -1926,43 +1940,53 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             if (!main || win.windowLevel < main.windowLevel)
                 main = win;
         }
-        if (wantHigh && main) {
-            for (UIWindow *win in UIApplication.sharedApplication.windows) {
-                if (!win || win == main || win.hidden ||
-                    win.alpha < 0.01) continue;
-                if (win.windowLevel <= main.windowLevel) continue;
-                NSString *cls = NSStringFromClass(win.class);
-                if ([cls containsString:@"SystemAperture"]) continue;
-                if ([cls containsString:@"StatusBar"]) continue;
-                if ([cls containsString:@"Keyboard"]) continue;
-                if ([cls containsString:@"TextEffects"]) continue;
-                if ([cls containsString:@"Debug"]) continue;
-                BOOL fullScreen =
-                    win.bounds.size.width >= screen.size.width * 0.9 &&
-                    win.bounds.size.height >= screen.size.height * 0.8;
-                if (!fullScreen) continue;
-                // Known SpringBoard-family hosts first, then level.
-                double score = (double)win.windowLevel;
-                if ([cls hasPrefix:@"SB"] || [cls hasPrefix:@"CS"] ||
-                    [cls containsString:@"CoverSheet"] ||
-                    [cls containsString:@"ControlCenter"] ||
-                    [cls containsString:@"CCUI"] ||
-                    [cls containsString:@"Banner"] ||
-                    [cls containsString:@"HUD"] ||
-                    [cls containsString:@"Alert"])
-                    score += 100000.0;
-                if (score > highScore) { highScore = score; high = win; }
-            }
-        }
     } @catch (__unused NSException *e) {}
-    if (wantHigh) {
-        if (high) {
-            if (modeOut) *modeOut = @"App高层";
-            return high;
-        }
-        if (modeOut) *modeOut = @"回退主窗口";
-    }
     return main ?: key;
+}
+
+// Lazily create (once) the dedicated passthrough window for
+// scope=always + foreground app. Bound to the main host's
+// window scene when available so it lives in SpringBoard's
+// scene; frame-based otherwise. Level sits just below the
+// status bar: above the foreground app scene, under system
+// status items. Interaction is disabled on the window and
+// its root view controller's view, and the window class
+// itself refuses hit testing. It is NEVER made key; the
+// caller shows/hides it via the hidden flag only. Returns
+// nil on any failure so the caller can fall back to the
+// main window (passthrough / no crash first).
+- (RHPassthroughWindow *)passthroughWindowWithScene:(UIWindowScene *)scene {
+    if (_passthroughWindow) return _passthroughWindow;
+    @try {
+        RHPassthroughWindow *win = nil;
+        if (scene &&
+            [RHPassthroughWindow instancesRespondToSelector:
+                @selector(initWithWindowScene:)]) {
+            win = [[RHPassthroughWindow alloc] initWithWindowScene:scene];
+        }
+        if (!win) {
+            win = [[RHPassthroughWindow alloc]
+                initWithFrame:UIScreen.mainScreen.bounds];
+        }
+        if (!win) return nil;
+        win.frame = UIScreen.mainScreen.bounds;
+        win.windowLevel = UIWindowLevelStatusBar - 1;
+        win.backgroundColor = UIColor.clearColor;
+        win.opaque = NO;
+        win.userInteractionEnabled = NO;
+        UIViewController *root = [[UIViewController alloc] init];
+        root.view.backgroundColor = UIColor.clearColor;
+        root.view.opaque = NO;
+        root.view.userInteractionEnabled = NO;
+        root.view.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        win.rootViewController = root;
+        win.hidden = YES; // shown by -ensureMounted, never made key
+        _passthroughWindow = win;
+        return win;
+    } @catch (__unused NSException *e) {
+        return nil;
+    }
 }
 
 // (Re)mount the container for the current state/scope.
@@ -1971,44 +1995,81 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 // changing the display scope migrates the single container
 // promptly; it is only moved when the host actually
 // changes, so there is never a duplicate and no flicker
-// from re-adding. Child frames are in screen coordinates;
-// full-screen hosts have origin zero, so container
-// coordinates match the screen. Guarded against re-entry
-// and exceptions: a failed mount keeps the previous one
-// and retries next tick, it must never take SpringBoard
-// down. Also writes the mount diagnostic pref (host class
-// + state + mode) whenever it changes, so a Settings
-// screenshot shows which host/state is really active.
+// from re-adding.
+//
+// Home/lock (and every non-"always" scope): the v1.5.5
+// main-window mount, untouched. Only scope=always with a
+// foreground app moves the container into the dedicated
+// passthrough window (above the app scene, refuses all
+// touches); if that window cannot be created, fall back
+// to the main window. The passthrough window is hidden
+// whenever it is not the host. Child frames are in screen
+// coordinates; both hosts are full-screen with origin
+// zero, so container coordinates match the screen.
+// Guarded against re-entry and exceptions: a failed mount
+// keeps the previous one and retries next tick, it must
+// never take SpringBoard down. Also writes the mount
+// diagnostic pref (host class + state + mode) whenever it
+// changes, so a Settings screenshot shows which host/state
+// is really active.
 - (void)ensureMounted {
     if (!_container || _mounting) return;
     _mounting = YES;
     @try {
         RHDisplayState state = [self currentDisplayState];
         NSInteger scope = RHPrefs.shared.displayScope;
-        NSString *mode = nil;
-        UIWindow *host = [self hostWindowForMountState:state
-                                                 scope:scope
-                                                  mode:&mode];
-        if (host) { // nil host: keep previous mount, retry next tick
-            if (_container.superview != host) {
+        BOOL wantPassthrough =
+            (scope == 2 && state == RHDisplayStateApp);
+        UIWindow *main = [self mainHostWindow];
+        UIWindow *host = nil;
+        UIView *target = nil;
+        NSString *mode = @"主窗口";
+        if (wantPassthrough) {
+            UIWindowScene *scene = nil;
+            @try { scene = main.windowScene; }
+            @catch (__unused NSException *e) {}
+            RHPassthroughWindow *pass =
+                [self passthroughWindowWithScene:scene];
+            if (pass && pass.rootViewController.view) {
+                host = pass;
+                target = pass.rootViewController.view;
+                mode = @"App穿透窗";
+            } else {
+                host = main;
+                target = main;
+                mode = @"回退主窗口";
+            }
+        } else {
+            host = main;
+            target = main;
+        }
+        if (host && target) { // nil host: keep previous mount, retry
+            if (_container.superview != target) {
                 [_container removeFromSuperview];
-                [host addSubview:_container];
+                [target addSubview:_container];
             }
             _hostWindow = host;
-            _container.frame = host.bounds;
+            _container.frame = target.bounds;
             _container.userInteractionEnabled = NO;
             for (UIView *sub in _container.subviews)
                 sub.userInteractionEnabled = NO;
             if (_mshfView) _mshfView.userInteractionEnabled = NO;
-            if (host.subviews.lastObject != _container)
-                [host bringSubviewToFront:_container];
+            if (target.subviews.lastObject != _container)
+                [target bringSubviewToFront:_container];
+            if (_passthroughWindow) {
+                _passthroughWindow.userInteractionEnabled = NO;
+                _passthroughWindow.rootViewController.view
+                    .userInteractionEnabled = NO;
+                // Show only while it hosts the container; never
+                // makeKeyAndVisible.
+                _passthroughWindow.hidden = (host != _passthroughWindow);
+            }
             NSString *stateName =
                 state == RHDisplayStateApp ? @"App" :
                 state == RHDisplayStateLock ? @"锁屏" : @"主屏幕";
             NSString *diag = [NSString stringWithFormat:
                 @"视图渲染 · 挂载 %@ · %@ · %@",
-                NSStringFromClass(host.class), stateName,
-                mode ?: @"主窗口"];
+                NSStringFromClass(host.class), stateName, mode];
             if (![_mountDiag isEqualToString:diag]) {
                 _mountDiag = diag;
                 CFPreferencesSetAppValue(CFSTR("mountStatus"),
@@ -3016,8 +3077,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         _mshfView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self refreshRealAudioVisibility];
     }
-    // Fully touch-transparent in every mode; mounted
-    // views only, no own window.
+    // Fully touch-transparent in every mode (main-window
+    // mount, or the dedicated passthrough window in-app).
     _container.userInteractionEnabled = NO;
     _particleView.userInteractionEnabled = NO;
     _view.userInteractionEnabled = NO;
