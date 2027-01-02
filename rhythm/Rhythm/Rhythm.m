@@ -1,7 +1,7 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
-// v1.5.2: dragging removed; rhythm + particle windows (both
-// modules) are fully touch-transparent (interaction disabled
-// everywhere, hitTest nil). Position via settings sliders only.
+// v1.5.3: no own UIWindow; rhythm + particle views (both
+// modules) mount as non-interactive subviews of an existing
+// SpringBoard window. Dragging removed in v1.5.2; sliders only.
 // v1.5.1: particle window clipped to the screen and rhythmTop /
 // rhythmLeft derived from the actual (clipped) window origin.
 // Previously a rhythm near the top pushed the particle window
@@ -1370,26 +1370,17 @@ typedef struct {
 @end
 
 // ---------------------------------------------------------------------------
-// Overlay window, fully touch-transparent (v1.5.2): dragging was
-// removed at the user's request so the rhythm and its effects can
-// never block taps/swipes behind them. Interaction is disabled on
-// the window, its root view controller and every subview; hitTest
-// returns nil and pointInside NO as a second line of defence.
-// Position is adjusted with the settings sliders only.
+// Mounting (v1.5.3): Rhythm no longer creates its own UIWindow.
+// On the user's device the four interaction-disabled windows of
+// v1.5.2 still blocked taps/swipes behind them (window/scene
+// routing in SpringBoard), so the rhythm + particle views are now
+// plain non-interactive subviews of an existing SpringBoard
+// window (see -hostWindowForMount / -ensureMounted). No
+// makeKeyAndVisible, no windowLevel games: pure drawing views
+// with userInteractionEnabled=NO inside a window that already
+// routes touches to the home screen / lock screen / app.
+// Dragging stays removed; sliders set the position.
 // ---------------------------------------------------------------------------
-
-@interface RHWindow : UIWindow
-@end
-
-@implementation RHWindow
-- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    return NO;
-}
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    return nil;
-}
-@end
-
 
 // ---------------------------------------------------------------------------
 // Overlay controller
@@ -1479,8 +1470,9 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
 }
 
 @implementation RHController {
-    RHWindow *_window;
-    UIWindow *_particleWindow; // v1.4.8: interaction-disabled
+    UIView *_container; // v1.5.3: mounted into a SpringBoard window
+    __weak UIWindow *_hostWindow;
+    CGRect _currentFrame;  // rhythm frame in screen coordinates
     RHView *_view;
     RHParticleView *_particleView;
     id _mshfConfig;        // MSHFConfig (libmitsuha6), if installed
@@ -1527,9 +1519,8 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     NSString *_cachedColorName;
     double _cachedRGB[6];
     UIColor *_cachedArtwork;
-    // Second module (v1.5.0): own windows/views/avoidance.
-    RHWindow *_window2;
-    UIWindow *_particleWindow2;
+    // Second module (v1.5.0): own views/avoidance, same container.
+    CGRect _currentFrame2;
     RHView *_view2;
     RHParticleView *_particleView2;
     RHLevelProvider *_provider2;
@@ -1558,7 +1549,7 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     notify_register_check("com.apple.springboard.lockstate", &_lockStateToken);
     [[RHPrefs shared] reload];
     [self setupMediaRemote];
-    [self setupWindow];
+    [self setupViews];
 
     CFNotificationCenterAddObserver(
         CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
@@ -1773,7 +1764,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     [self updateIslandAvoidanceAnimated:YES];
     // Background may change (wallpaper/app) while visible; the
     // sampler itself is throttled/cached.
-    if (!_window.hidden && RHPrefs.shared.adaptiveColor) {
+    if (!_view.hidden && RHPrefs.shared.adaptiveColor) {
         [self applyAdaptiveAppearance];
     }
 }
@@ -1843,94 +1834,96 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     return [UIColor colorWithRed:r green:g blue:b alpha:1];
 }
 
-- (void)setupWindow {
-    CGRect screen = UIScreen.mainScreen.bounds;
-    UIWindowScene *scene = nil;
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
-    }
-    // v1.5.2 full touch passthrough: all four windows (rhythm +
-    // particles, both modules) have interaction fully disabled, so
-    // no tap or swipe anywhere on the rhythm/effects is ever
-    // swallowed. Dragging was removed; sliders set the position.
-    _particleWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene]
-                            : [[UIWindow alloc] initWithFrame:screen];
-    _particleWindow.frame = screen;
-    _particleWindow.windowLevel = UIWindowLevelStatusBar + 8999;
-    _particleWindow.backgroundColor = UIColor.clearColor;
-    _particleWindow.userInteractionEnabled = NO;
-    UIViewController *pvc = [UIViewController new];
-    pvc.view.backgroundColor = UIColor.clearColor;
-    pvc.view.userInteractionEnabled = NO;
-    _particleWindow.rootViewController = pvc;
+- (void)setupViews {
+    // v1.5.3: one non-interactive container holding both modules'
+    // particle + rhythm views, mounted into an existing
+    // SpringBoard window by -ensureMounted. No own UIWindow.
+    _container = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    _container.backgroundColor = UIColor.clearColor;
+    _container.userInteractionEnabled = NO;
+    _container.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _particleView = [[RHParticleView alloc] initWithFrame:CGRectZero];
-    _particleView.userInteractionEnabled = NO; // touches pass through
-    [pvc.view addSubview:_particleView];
-
-    _window = scene ? [[RHWindow alloc] initWithWindowScene:scene]
-                    : [[RHWindow alloc] initWithFrame:CGRectZero];
-    _window.frame = CGRectZero;
-    _window.windowLevel = UIWindowLevelStatusBar + 9000;
-    _window.backgroundColor = UIColor.clearColor;
-    _window.userInteractionEnabled = NO;
-    UIViewController *vc = [UIViewController new];
-    vc.view.backgroundColor = UIColor.clearColor;
-    vc.view.userInteractionEnabled = NO;
-    _window.rootViewController = vc;
+    _particleView.userInteractionEnabled = NO;
+    [_container addSubview:_particleView];
     _view = [[RHView alloc] initWithFrame:CGRectZero];
     _view.userInteractionEnabled = NO;
-    [vc.view addSubview:_view];
-
-
-    // Second module windows (v1.5.0), same fully-transparent touch rules.
-    _particleWindow2 = scene ? [[UIWindow alloc] initWithWindowScene:scene]
-                             : [[UIWindow alloc] initWithFrame:screen];
-    _particleWindow2.frame = screen;
-    _particleWindow2.windowLevel = UIWindowLevelStatusBar + 8998;
-    _particleWindow2.backgroundColor = UIColor.clearColor;
-    _particleWindow2.userInteractionEnabled = NO;
-    UIViewController *pvc2 = [UIViewController new];
-    pvc2.view.backgroundColor = UIColor.clearColor;
-    pvc2.view.userInteractionEnabled = NO;
-    _particleWindow2.rootViewController = pvc2;
+    [_container addSubview:_view];
     _particleView2 = [[RHParticleView alloc] initWithFrame:CGRectZero];
     _particleView2.userInteractionEnabled = NO;
-    [pvc2.view addSubview:_particleView2];
-
-    _window2 = scene ? [[RHWindow alloc] initWithWindowScene:scene]
-                     : [[RHWindow alloc] initWithFrame:CGRectZero];
-    _window2.frame = CGRectZero;
-    _window2.windowLevel = UIWindowLevelStatusBar + 8999;
-    _window2.backgroundColor = UIColor.clearColor;
-    _window2.userInteractionEnabled = NO;
-    UIViewController *vc2 = [UIViewController new];
-    vc2.view.backgroundColor = UIColor.clearColor;
-    vc2.view.userInteractionEnabled = NO;
-    _window2.rootViewController = vc2;
+    _particleView2.hidden = YES;
+    [_container addSubview:_particleView2];
     _view2 = [[RHView alloc] initWithFrame:CGRectZero];
     _view2.userInteractionEnabled = NO;
-    [vc2.view addSubview:_view2];
-
-    _particleWindow.hidden = NO;
-    _window.hidden = NO;
-    _particleWindow2.hidden = YES;
-    _window2.hidden = YES;
+    _view2.hidden = YES;
+    [_container addSubview:_view2];
+    [self ensureMounted];
 }
-// Rhythm frame in screen coordinates (window frame minus margin).
+
+// Pick an existing SpringBoard window to host the container.
+// Preference: a full-screen status-bar window (visible over the
+// home screen, lock screen AND foreground apps, so display
+// scope "always" keeps working), then the key window, then the
+// lowest-level full-screen window (the main SpringBoard window).
+// The system-aperture (Dynamic Island) window is never used.
+// Returns nil when nothing suitable exists yet; -ensureMounted
+// then keeps any previous mount and retries on the next
+// visibility tick instead of creating a window of our own.
+- (UIWindow *)hostWindowForMount {
+    CGRect screen = UIScreen.mainScreen.bounds;
+    UIWindow *statusBar = nil, *key = nil, *fallback = nil;
+    @try {
+        for (UIWindow *win in UIApplication.sharedApplication.windows) {
+            if (win.hidden || win.alpha < 0.01) continue;
+            NSString *cls = NSStringFromClass(win.class);
+            if ([cls containsString:@"SystemAperture"]) continue;
+            BOOL fullScreen =
+                win.bounds.size.width >= screen.size.width * 0.9 &&
+                win.bounds.size.height >= screen.size.height * 0.8;
+            if (!fullScreen) continue;
+            if ([cls containsString:@"StatusBar"]) statusBar = win;
+            if (win.isKeyWindow) key = win;
+            if (!fallback || win.windowLevel < fallback.windowLevel)
+                fallback = win;
+        }
+    } @catch (__unused NSException *e) {}
+    return statusBar ?: (key ?: fallback);
+}
+
+// (Re)mount the container into the best current host window.
+// Called from updateVisibility (0.5s timer + state hooks), so a
+// host that appears/changes across lock/app transitions is
+// picked up and the views follow. Child frames are in screen
+// coordinates; full-screen host windows have origin zero, so
+// container coordinates match the screen.
+- (void)ensureMounted {
+    if (!_container) return;
+    UIWindow *host = [self hostWindowForMount];
+    if (!host) return; // keep previous mount; retry next tick
+    if (_container.superview != host) {
+        [_container removeFromSuperview];
+        [host addSubview:_container];
+        _hostWindow = host;
+    }
+    _container.frame = host.bounds;
+    _container.userInteractionEnabled = NO;
+    [host bringSubviewToFront:_container];
+}
+// Rhythm frame in screen coordinates (= container coordinates).
 - (CGRect)rhythmScreenFrame {
-    return CGRectInset(_window.frame, 8, 8);
+    return _currentFrame;
 }
 - (void)setRhythmScreenFrame:(CGRect)frame {
-    _window.frame = CGRectInset(frame, -8, -8);
-    _view.frame = CGRectMake(8, 8, frame.size.width, frame.size.height);
+    _currentFrame = frame;
+    _view.frame = frame;
     [self syncParticleFrame];
 }
 - (CGRect)rhythmScreenFrame2 {
-    return CGRectInset(_window2.frame, 8, 8);
+    return _currentFrame2;
 }
 - (void)setRhythmScreenFrame2:(CGRect)frame {
-    _window2.frame = CGRectInset(frame, -8, -8);
-    _view2.frame = CGRectMake(8, 8, frame.size.width, frame.size.height);
+    _currentFrame2 = frame;
+    _view2.frame = frame;
     [self syncParticleFrame2];
 }
 
@@ -2299,7 +2292,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     if (!_mshfView) return;
     // Real view only while actually playing; paused (showWhenPaused)
     // shows the simulation wave alone, no static grey bars.
-    BOOL want = [self realAudioActive] && !_window.hidden && _provider.playing;
+    BOOL want = [self realAudioActive] && !_view.hidden && _provider.playing;
     if (want != _mshfStarted) {
         _mshfStarted = want;
         if (want) {
@@ -2430,7 +2423,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     if (lum < 0) {
         // No wallpaper image: estimate from interface style.
         UIUserInterfaceStyle style =
-            _window.traitCollection.userInterfaceStyle;
+            (_hostWindow ?: (UIWindow *)_view.window).traitCollection.userInterfaceStyle;
         lum = (style == UIUserInterfaceStyleDark) ? 0.03 : 0.85;
     }
     _bgLuminance = lum;
@@ -2729,7 +2722,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         return;
     }
     _islandTargetX = target;
-    if (animated && !_window.hidden) {
+    if (animated && !_view.hidden) {
         [UIView animateWithDuration:0.32 delay:0
              usingSpringWithDamping:0.86 initialSpringVelocity:0.4
                             options:UIViewAnimationOptionBeginFromCurrentState |
@@ -2762,7 +2755,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         return;
     }
     _islandTargetX2 = target;
-    if (animated && !_window2.hidden) {
+    if (animated && !_view2.hidden) {
         [UIView animateWithDuration:0.32 delay:0
              usingSpringWithDamping:0.86 initialSpringVelocity:0.4
                             options:UIViewAnimationOptionBeginFromCurrentState |
@@ -2784,17 +2777,16 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 // rhythm bottom (every style triggers upward; the old 1.8x
 // downward fall zone is gone).
 //
-// v1.5.1 alignment fix: the window is CLIPPED to the screen and
+// v1.5.1 alignment fix: the particle frame is CLIPPED to the screen and
 // rhythmTop/rhythmLeft are derived from the clipped origin.
 // Before, a rhythm near the top (e.g. in the status bar) gave
-// the window a negative origin; the system clamped the window
+// the frame a negative origin; the system clamped the window
 // back on-screen but rhythmTop stayed at the full upward
 // extension, so every particle spawned that far BELOW the
 // rhythm — a whole block of effects under it, over the buttons.
-- (void)syncParticleWindow:(UIWindow *)win
-                      view:(RHParticleView *)pv
-                    rhythm:(CGRect)r {
-    if (!win || !pv) return;
+- (void)syncParticleView:(RHParticleView *)pv
+                  rhythm:(CGRect)r {
+    if (!pv) return;
     CGRect screen = UIScreen.mainScreen.bounds;
     CGFloat up = MAX(r.size.height * 3.4, 340);
     CGFloat side = 72;
@@ -2808,28 +2800,23 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         x0 = r.origin.x; x1 = r.origin.x + r.size.width;
         y0 = r.origin.y; y1 = r.origin.y + r.size.height;
     }
-    win.frame = CGRectMake(x0, y0, x1 - x0, y1 - y0);
-    pv.frame = win.bounds;
+    pv.frame = CGRectMake(x0, y0, x1 - x0, y1 - y0);
     pv.rhythmTop = r.origin.y - y0;
     pv.rhythmLeft = r.origin.x - x0;
     pv.rhythmWidth = r.size.width;
     pv.rhythmHeight = r.size.height;
     // Decorative only: never claim a touch, in any mode.
-    win.userInteractionEnabled = NO;
-    win.rootViewController.view.userInteractionEnabled = NO;
     pv.userInteractionEnabled = NO;
 }
 - (void)syncParticleFrame {
-    if (!_particleView || !_view || !_particleWindow) return;
-    [self syncParticleWindow:_particleWindow
-                        view:_particleView
-                      rhythm:[self rhythmScreenFrame]];
+    if (!_particleView || !_view) return;
+    [self syncParticleView:_particleView
+                    rhythm:[self rhythmScreenFrame]];
 }
 - (void)syncParticleFrame2 {
-    if (!_particleView2 || !_view2 || !_particleWindow2) return;
-    [self syncParticleWindow:_particleWindow2
-                        view:_particleView2
-                      rhythm:[self rhythmScreenFrame2]];
+    if (!_particleView2 || !_view2) return;
+    [self syncParticleView:_particleView2
+                    rhythm:[self rhythmScreenFrame2]];
 }
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
@@ -2897,10 +2884,6 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         _particleView2.particlesSpeed = p.particlesSpeed;
         if (!p.m2Particles || !p.module2Enabled) [_particleView2 clearParticles];
         [self syncParticleFrame2];
-        _window2.userInteractionEnabled = NO;
-        _window2.rootViewController.view.userInteractionEnabled = NO;
-        _particleWindow2.userInteractionEnabled = NO;
-        _particleWindow2.rootViewController.view.userInteractionEnabled = NO;
         _particleView2.userInteractionEnabled = NO;
         _view2.userInteractionEnabled = NO;
     }
@@ -2917,11 +2900,9 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         _mshfView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self refreshRealAudioVisibility];
     }
-    // v1.5.2: fully touch-transparent in every mode.
-    _window.userInteractionEnabled = NO;
-    _window.rootViewController.view.userInteractionEnabled = NO;
-    _particleWindow.userInteractionEnabled = NO;
-    _particleWindow.rootViewController.view.userInteractionEnabled = NO;
+    // v1.5.3: fully touch-transparent in every mode; mounted
+    // views only, no own window.
+    _container.userInteractionEnabled = NO;
     _particleView.userInteractionEnabled = NO;
     _view.userInteractionEnabled = NO;
     if (_mshfView) _mshfView.userInteractionEnabled = NO;
@@ -2933,6 +2914,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)updateVisibility {
+    [self ensureMounted];
     RHPrefs *p = RHPrefs.shared;
     RHDisplayState state = [self currentDisplayState];
     BOOL inScope;
@@ -2951,17 +2933,12 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                          p.particlesAlways);
     _view.hidden = !rhythmShow;
     _particleView.hidden = !particleShow;
-    // Resident-effects-only also hides the rhythm window entirely.
-    _window.hidden = !rhythmShow;
-    _particleWindow.hidden = !particleShow;
     BOOL rhythm2Show = rhythmShow && p.module2Enabled;
     BOOL particle2Show = p.enabled && p.module2Enabled && p.m2Particles &&
                          inScope && (_provider.playing || p.showWhenPaused ||
                                      p.particlesAlways);
     _view2.hidden = !rhythm2Show;
     _particleView2.hidden = !particle2Show;
-    _window2.hidden = !rhythm2Show;
-    _particleWindow2.hidden = !particle2Show;
     _link.paused = !(rhythmShow || particleShow || rhythm2Show || particle2Show);
     // v1.4.7 perf: 60 fps only while music plays; resident/paused
     // ambient animation runs at 30 fps (half the draw cost).
