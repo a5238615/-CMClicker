@@ -1,4 +1,8 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
+// v1.5.0: second independent rhythm module (module2Enabled, m2*
+// keys, own position/size/style/color/glass/particles/drag/
+// avoidance); avoidance no longer fights dragging (paused while
+// dragging, dropped visible position becomes the new baseline).
 // v1.4.7: every particle style except bubbles now triggers
 // upward from the rhythm tops (stardust/snow/sparks/meteors/
 // hearts/notes rise 2-3x the rhythm height); bubbles unchanged.
@@ -96,9 +100,19 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) double particlesSize;    // 50-200 %
 @property (nonatomic) double particlesSpeed;   // 50-200 %
 @property (nonatomic) BOOL particlesAlways; // effects resident without music (default off)
+// Second rhythm module (v1.5.0), independent core settings.
+@property (nonatomic) BOOL module2Enabled;
+@property (nonatomic) NSInteger m2Style;
+@property (nonatomic) double m2PosX, m2PosY, m2Width, m2Height;
+@property (nonatomic) NSInteger m2Bars;
+@property (nonatomic, copy) NSString *m2Color;
+@property (nonatomic) double m2ColorR, m2ColorG, m2ColorB;
+@property (nonatomic) BOOL m2Glass;
+@property (nonatomic) BOOL m2Particles;
 + (instancetype)shared;
 - (void)reload;
 - (void)writePosX:(double)x posY:(double)y;
+- (void)writeM2PosX:(double)x posY:(double)y;
 @end
 
 static id RHCopyPref(NSString *key) {
@@ -157,6 +171,20 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     _particlesSize  = RHClamp(RHDoublePref(@"particlesSize", 100), 50, 200);
     _particlesSpeed = RHClamp(RHDoublePref(@"particlesSpeed", 100), 50, 200);
     _particlesAlways = RHBoolPref(@"particlesAlways", NO);
+    _module2Enabled = RHBoolPref(@"module2Enabled", NO);
+    _m2Style = (NSInteger)RHClamp(RHDoublePref(@"m2Style", 6), 0, 7);
+    _m2PosX = RHClamp(RHDoublePref(@"m2PosX", 50), 0, 100);
+    _m2PosY = RHClamp(RHDoublePref(@"m2PosY", 18), 0, 100);
+    _m2Width = RHClamp(RHDoublePref(@"m2Width", 240), 50, 430);
+    _m2Height = RHClamp(RHDoublePref(@"m2Height", 48), 20, 300);
+    _m2Bars = (NSInteger)RHClamp(RHDoublePref(@"m2Bars", 24), 8, 64);
+    id m2color = RHCopyPref(@"m2Color");
+    _m2Color = [m2color isKindOfClass:[NSString class]] ? m2color : @"cyan";
+    _m2ColorR = RHClamp(RHDoublePref(@"m2ColorR", 255), 0, 255);
+    _m2ColorG = RHClamp(RHDoublePref(@"m2ColorG", 45), 0, 255);
+    _m2ColorB = RHClamp(RHDoublePref(@"m2ColorB", 149), 0, 255);
+    _m2Glass = RHBoolPref(@"m2Glass", YES);
+    _m2Particles = RHBoolPref(@"m2Particles", YES);
 }
 - (void)writePosX:(double)x posY:(double)y {
     _posX = RHClamp(x, 0, 100);
@@ -164,6 +192,15 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     CFPreferencesSetAppValue(CFSTR("posX"), (__bridge CFNumberRef)@(_posX),
                              (__bridge CFStringRef)kRHPrefsDomain);
     CFPreferencesSetAppValue(CFSTR("posY"), (__bridge CFNumberRef)@(_posY),
+                             (__bridge CFStringRef)kRHPrefsDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
+}
+- (void)writeM2PosX:(double)x posY:(double)y {
+    _m2PosX = RHClamp(x, 0, 100);
+    _m2PosY = RHClamp(y, 0, 100);
+    CFPreferencesSetAppValue(CFSTR("m2PosX"), (__bridge CFNumberRef)@(_m2PosX),
+                             (__bridge CFStringRef)kRHPrefsDomain);
+    CFPreferencesSetAppValue(CFSTR("m2PosY"), (__bridge CFNumberRef)@(_m2PosY),
                              (__bridge CFStringRef)kRHPrefsDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
 }
@@ -1515,6 +1552,20 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     NSString *_cachedColorName;
     double _cachedRGB[6];
     UIColor *_cachedArtwork;
+    // Second module (v1.5.0): own windows/views/avoidance/drag.
+    RHWindow *_window2;
+    UIWindow *_particleWindow2;
+    RHView *_view2;
+    RHParticleView *_particleView2;
+    RHLevelProvider *_provider2;
+    CGRect _baseFrame2;
+    CGFloat _islandOffsetX2, _islandTargetX2;
+    BOOL _islandAvoiding2;
+    NSInteger _islandSide2;
+    BOOL _dragging2, _dragArmed2;
+    UIColor *_cachedPrimary2;
+    NSString *_cachedColorName2;
+    double _cachedRGB2[3];
 }
 + (instancetype)shared {
     static RHController *c;
@@ -1525,6 +1576,7 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
 
 - (void)start {
     _provider = [RHLevelProvider new];
+    _provider2 = [RHLevelProvider new];
     _bgLuminance = -1;
     _bgSampleState = -1;
     _springBoardActive = YES;
@@ -1874,8 +1926,52 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     pan.delegate = self;
     [_view addGestureRecognizer:pan];
 
+    // Second module windows (v1.5.0), same touch rules.
+    _particleWindow2 = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                             : [[UIWindow alloc] initWithFrame:screen];
+    _particleWindow2.frame = screen;
+    _particleWindow2.windowLevel = UIWindowLevelStatusBar + 8998;
+    _particleWindow2.backgroundColor = UIColor.clearColor;
+    _particleWindow2.userInteractionEnabled = NO;
+    UIViewController *pvc2 = [UIViewController new];
+    pvc2.view.backgroundColor = UIColor.clearColor;
+    pvc2.view.userInteractionEnabled = NO;
+    _particleWindow2.rootViewController = pvc2;
+    _particleView2 = [[RHParticleView alloc] initWithFrame:CGRectZero];
+    _particleView2.userInteractionEnabled = NO;
+    [pvc2.view addSubview:_particleView2];
+
+    _window2 = scene ? [[RHWindow alloc] initWithWindowScene:scene]
+                     : [[RHWindow alloc] initWithFrame:CGRectZero];
+    _window2.frame = CGRectZero;
+    _window2.windowLevel = UIWindowLevelStatusBar + 8999;
+    _window2.backgroundColor = UIColor.clearColor;
+    _window2.userInteractionEnabled = YES;
+    _window2.dragEnabled = NO;
+    UIViewController *vc2 = [UIViewController new];
+    vc2.view.backgroundColor = UIColor.clearColor;
+    vc2.view.userInteractionEnabled = NO;
+    _window2.rootViewController = vc2;
+    _view2 = [[RHView alloc] initWithFrame:CGRectZero];
+    _view2.userInteractionEnabled = YES;
+    [vc2.view addSubview:_view2];
+    _window2.rhythmView = _view2;
+    UILongPressGestureRecognizer *press2 =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                      action:@selector(handleLongPress:)];
+    press2.minimumPressDuration = 0.22;
+    press2.allowableMovement = 14;
+    press2.delegate = self;
+    [_view2 addGestureRecognizer:press2];
+    UIPanGestureRecognizer *pan2 =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    pan2.delegate = self;
+    [_view2 addGestureRecognizer:pan2];
+
     _particleWindow.hidden = NO;
     _window.hidden = NO;
+    _particleWindow2.hidden = YES;
+    _window2.hidden = YES;
 }
 // Rhythm frame in screen coordinates (window frame minus margin).
 - (CGRect)rhythmScreenFrame {
@@ -1886,17 +1982,28 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.frame = CGRectMake(8, 8, frame.size.width, frame.size.height);
     [self syncParticleFrame];
 }
+- (CGRect)rhythmScreenFrame2 {
+    return CGRectInset(_window2.frame, 8, 8);
+}
+- (void)setRhythmScreenFrame2:(CGRect)frame {
+    _window2.frame = CGRectInset(frame, -8, -8);
+    _view2.frame = CGRectMake(8, 8, frame.size.width, frame.size.height);
+    [self syncParticleFrame2];
+}
 
 - (UIColor *)resolvedColor {
     RHPrefs *p = RHPrefs.shared;
-    if ([p.color isEqualToString:@"custom"]) {
-        return [UIColor colorWithRed:p.colorR / 255.0 green:p.colorG / 255.0
-                                blue:p.colorB / 255.0 alpha:1];
+    return [self resolvedColorForName:p.color r:p.colorR g:p.colorG b:p.colorB];
+}
+- (UIColor *)resolvedColorForName:(NSString *)name r:(double)r g:(double)g b:(double)b {
+    if ([name isEqualToString:@"custom"]) {
+        return [UIColor colorWithRed:r / 255.0 green:g / 255.0
+                                blue:b / 255.0 alpha:1];
     }
-    if ([p.color isEqualToString:@"rainbow"]) {
-        return UIColor.whiteColor; // per-position hue colors come from RHView
+    if ([name isEqualToString:@"rainbow"]) {
+        return UIColor.whiteColor;
     }
-    if ([p.color isEqualToString:@"artwork"]) {
+    if ([name isEqualToString:@"artwork"]) {
         return _artworkColor ?: UIColor.whiteColor;
     }
     static NSDictionary<NSString *, UIColor *> *presets;
@@ -1910,7 +2017,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             @"purple": UIColor.systemPurpleColor, @"pink": UIColor.systemPinkColor,
         };
     });
-    return presets[p.color] ?: UIColor.whiteColor;
+    return presets[name] ?: UIColor.whiteColor;
 }
 
 // --- Real audio via libmitsuha6 package (Mitsuha 6) when installed ---
@@ -2394,6 +2501,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view.bgLuminance = lum;
     _particleView.adaptiveColor = p.adaptiveColor;
     _particleView.bgLuminance = lum;
+    _view2.adaptiveColor = p.adaptiveColor;
+    _view2.bgLuminance = lum;
+    _particleView2.adaptiveColor = p.adaptiveColor;
+    _particleView2.bgLuminance = lum;
     if (_mshfView) {
         // v1.3.5: no layer shadow on the real view — a black/white
         // halo around its wide bars read as grey columns.
@@ -2552,43 +2663,38 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     return _cachedIslandRect;
 }
 
-- (void)updateIslandAvoidanceAnimated:(BOOL)animated {
-    if (!_view || CGRectIsEmpty(_baseFrame)) return;
+// Shared avoidance target for both modules. avoiding/side carry
+// the hysteresis + sticky-side state per module.
+- (CGFloat)avoidanceTargetForBase:(CGRect)base
+                         avoiding:(BOOL *)avoidingPtr
+                             side:(NSInteger *)sidePtr {
     RHPrefs *p = RHPrefs.shared;
     CGRect screen = UIScreen.mainScreen.bounds;
-    // Rotation / size change: the stored base frame is in the old
-    // screen coordinates; recompute it from posX/posY first.
-    if (!CGSizeEqualToSize(_lastScreenSize, CGSizeZero) &&
-        !CGSizeEqualToSize(_lastScreenSize, screen.size) && !_dragging) {
-        _lastScreenSize = screen.size;
-        _cachedIslandTime = 0;
-        [self applyPrefs];
-        return;
-    }
-    _lastScreenSize = screen.size;
+    BOOL avoiding = *avoidingPtr;
+    NSInteger sideState = *sidePtr;
     CGFloat target = 0;
-    if (p.islandAvoid && p.enabled && !_dragging) {
+    if (p.islandAvoid && p.enabled) {
         // Only bother when the baseline is anywhere near the island.
-        if (_baseFrame.origin.y < 280 || _islandAvoiding) {
+        if (base.origin.y < 280 || avoiding) {
             CGRect island = [self dynamicIslandRectCached];
             if (!CGRectIsNull(island) && !CGRectIsEmpty(island)) {
-                BOOL yOverlap = CGRectGetMaxY(_baseFrame) > CGRectGetMinY(island) &&
-                                CGRectGetMinY(_baseFrame) < CGRectGetMaxY(island);
+                BOOL yOverlap = CGRectGetMaxY(base) > CGRectGetMinY(island) &&
+                                CGRectGetMinY(base) < CGRectGetMaxY(island);
                 // Horizontal intrusion of the baseline into the island.
-                CGFloat overlapW = MIN(CGRectGetMaxX(_baseFrame), CGRectGetMaxX(island)) -
-                                   MAX(CGRectGetMinX(_baseFrame), CGRectGetMinX(island));
+                CGFloat overlapW = MIN(CGRectGetMaxX(base), CGRectGetMaxX(island)) -
+                                   MAX(CGRectGetMinX(base), CGRectGetMinX(island));
                 // Clearance when already beside the island.
-                CGFloat clearance = MAX(CGRectGetMinX(island) - CGRectGetMaxX(_baseFrame),
-                                        CGRectGetMinX(_baseFrame) - CGRectGetMaxX(island));
+                CGFloat clearance = MAX(CGRectGetMinX(island) - CGRectGetMaxX(base),
+                                        CGRectGetMinX(base) - CGRectGetMaxX(island));
                 if (yOverlap) {
-                    if (!_islandAvoiding && overlapW > 0) _islandAvoiding = YES;
-                    if (_islandAvoiding && clearance >= 2) {
-                        _islandAvoiding = NO;
-                        _islandSide = 0;
+                    if (!avoiding && overlapW > 0) avoiding = YES;
+                    if (avoiding && clearance >= 2) {
+                        avoiding = NO;
+                        sideState = 0;
                     }
-                    if (_islandAvoiding) {
-                        CGFloat w = _baseFrame.size.width;
-                        // Docked origins on each side, 8pt clear of
+                    if (avoiding) {
+                        CGFloat w = base.size.width;
+                        // Docked origins on each chosenSide, 8pt clear of
                         // the island, clamped onto the screen (a
                         // too-wide rhythm docks at the edge).
                         CGFloat maxOriginX = MAX(0, screen.size.width - w);
@@ -2596,65 +2702,95 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                                                  maxOriginX);
                         CGFloat rightOrigin = MIN(MAX(CGRectGetMaxX(island) + 8, 0),
                                                   maxOriginX);
-                        CGFloat leftOffset = leftOrigin - _baseFrame.origin.x;
-                        CGFloat rightOffset = rightOrigin - _baseFrame.origin.x;
-                        // Remaining overlap with the island per side.
+                        CGFloat leftOffset = leftOrigin - base.origin.x;
+                        CGFloat rightOffset = rightOrigin - base.origin.x;
+                        // Remaining overlap with the island per chosenSide.
                         CGFloat leftOverlap = MIN(leftOrigin + w, CGRectGetMaxX(island)) -
                                               MAX(leftOrigin, CGRectGetMinX(island));
                         CGFloat rightOverlap = MIN(rightOrigin + w, CGRectGetMaxX(island)) -
                                                MAX(rightOrigin, CGRectGetMinX(island));
-                        // Preferred side: by center, dead center
-                        // picks the roomier side. Sticky while
+                        // Preferred chosenSide: by center, dead center
+                        // picks the roomier chosenSide. Sticky while
                         // avoiding so a shifting island cannot
                         // flip the rhythm back and forth.
-                        NSInteger side = _islandSide;
-                        if (side == 0) {
-                            CGFloat dc = CGRectGetMidX(_baseFrame) - CGRectGetMidX(island);
-                            if (dc < -1) side = -1;
-                            else if (dc > 1) side = 1;
-                            else side = (CGRectGetMinX(island) >=
+                        NSInteger chosenSide = sideState;
+                        if (chosenSide == 0) {
+                            CGFloat dc = CGRectGetMidX(base) - CGRectGetMidX(island);
+                            if (dc < -1) chosenSide = -1;
+                            else if (dc > 1) chosenSide = 1;
+                            else chosenSide = (CGRectGetMinX(island) >=
                                          screen.size.width - CGRectGetMaxX(island)) ? -1 : 1;
                         }
-                        // If the preferred side cannot clear the
-                        // island but the other side can, switch.
-                        // If neither can (too wide), take the side
+                        // If the preferred chosenSide cannot clear the
+                        // island but the other chosenSide can, switch.
+                        // If neither can (too wide), take the chosenSide
                         // with less remaining overlap.
-                        CGFloat prefOverlap = side < 0 ? leftOverlap : rightOverlap;
-                        CGFloat otherOverlap = side < 0 ? rightOverlap : leftOverlap;
+                        CGFloat prefOverlap = chosenSide < 0 ? leftOverlap : rightOverlap;
+                        CGFloat otherOverlap = chosenSide < 0 ? rightOverlap : leftOverlap;
                         if (prefOverlap > 0 && otherOverlap <= 0) {
-                            side = -side;
+                            chosenSide = -chosenSide;
                         } else if (prefOverlap > 0 && otherOverlap > 0 &&
                                    otherOverlap < prefOverlap - 1) {
-                            side = -side;
+                            chosenSide = -chosenSide;
                         }
-                        _islandSide = side;
-                        target = side < 0 ? leftOffset : rightOffset;
+                        sideState = chosenSide;
+                        target = chosenSide < 0 ? leftOffset : rightOffset;
                     }
                 } else {
-                    _islandAvoiding = NO;
-                    _islandSide = 0;
+                    avoiding = NO;
+                    sideState = 0;
                 }
             } else {
-                _islandAvoiding = NO;
-                _islandSide = 0;
+                avoiding = NO;
+                sideState = 0;
             }
         } else {
-            _islandAvoiding = NO;
-            _islandSide = 0;
+            avoiding = NO;
+            sideState = 0;
         }
     } else {
-        _islandAvoiding = NO;
-        _islandSide = 0;
+        avoiding = NO;
+        sideState = 0;
     }
     // Never slide the rhythm off either edge of the screen.
-    CGFloat minOffset = -_baseFrame.origin.x;
-    CGFloat maxOffset = screen.size.width - CGRectGetMaxX(_baseFrame);
+    CGFloat minOffset = -base.origin.x;
+    CGFloat maxOffset = screen.size.width - CGRectGetMaxX(base);
     if (maxOffset < minOffset) maxOffset = minOffset;
     target = MIN(MAX(target, minOffset), maxOffset);
-    if (fabs(target - _islandTargetX) < 1 && fabs(target - _islandOffsetX) < 1) return;
-    _islandTargetX = target;
+    *avoidingPtr = avoiding;
+    *sidePtr = sideState;
+    return target;
+}
+
+- (void)updateIslandAvoidanceAnimated:(BOOL)animated {
+    if (!_view || CGRectIsEmpty(_baseFrame)) return;
+    // v1.5.0: never fight the user's drag. Previously tick kept
+    // re-running avoidance while dragging, resetting avoiding and
+    // animating the window back to the baseline mid-drag, so after
+    // avoidance had engaged, dragging on the home screen failed.
+    if (_dragging) return;
+    CGRect screen = UIScreen.mainScreen.bounds;
+    if (!CGSizeEqualToSize(_lastScreenSize, CGSizeZero) &&
+        !CGSizeEqualToSize(_lastScreenSize, screen.size)) {
+        _lastScreenSize = screen.size;
+        _cachedIslandTime = 0;
+        [self applyPrefs];
+        return;
+    }
+    _lastScreenSize = screen.size;
+    CGFloat target = [self avoidanceTargetForBase:_baseFrame
+                                         avoiding:&_islandAvoiding
+                                             side:&_islandSide];
     CGRect frame = _baseFrame;
     frame.origin.x += target;
+    CGRect current = [self rhythmScreenFrame];
+    if (fabs(target - _islandTargetX) < 1 &&
+        fabs(frame.origin.x - current.origin.x) < 1 &&
+        fabs(frame.origin.y - current.origin.y) < 1) {
+        _islandOffsetX = target;
+        return;
+    }
+    _islandTargetX = target;
     if (animated && !_window.hidden) {
         [UIView animateWithDuration:0.32 delay:0
              usingSpringWithDamping:0.86 initialSpringVelocity:0.4
@@ -2669,8 +2805,41 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         [self setRhythmScreenFrame:frame];
     }
     _islandOffsetX = target;
-    _bgSampleTime = 0; // background changed under the rhythm; resample
+    _bgSampleTime = 0;
 }
+
+- (void)updateIslandAvoidance2Animated:(BOOL)animated {
+    if (!_view2 || CGRectIsEmpty(_baseFrame2) || _dragging2) return;
+    if (!RHPrefs.shared.module2Enabled) return;
+    CGFloat target = [self avoidanceTargetForBase:_baseFrame2
+                                         avoiding:&_islandAvoiding2
+                                             side:&_islandSide2];
+    CGRect frame = _baseFrame2;
+    frame.origin.x += target;
+    CGRect current = [self rhythmScreenFrame2];
+    if (fabs(target - _islandTargetX2) < 1 &&
+        fabs(frame.origin.x - current.origin.x) < 1 &&
+        fabs(frame.origin.y - current.origin.y) < 1) {
+        _islandOffsetX2 = target;
+        return;
+    }
+    _islandTargetX2 = target;
+    if (animated && !_window2.hidden) {
+        [UIView animateWithDuration:0.32 delay:0
+             usingSpringWithDamping:0.86 initialSpringVelocity:0.4
+                            options:UIViewAnimationOptionBeginFromCurrentState |
+                                    UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ [self setRhythmScreenFrame2:frame]; }
+                         completion:^(BOOL finished) {
+                             if (finished && fabs(self->_islandTargetX2 - target) < 0.5)
+                                 [self setRhythmScreenFrame2:frame];
+                         }];
+    } else {
+        [self setRhythmScreenFrame2:frame];
+    }
+    _islandOffsetX2 = target;
+}
+
 // Particle layer follows the rhythm frame, extended downward by
 // 1.8x the rhythm height for the fall zone and upward by 3.4x so
 // bubbles can rise 3-4x the rhythm height. hitTest only ever
@@ -2685,6 +2854,17 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _particleView.frame = _particleWindow.bounds;
     _particleView.rhythmHeight = [self rhythmScreenFrame].size.height;
     _particleView.rhythmTop = up;
+}
+- (void)syncParticleFrame2 {
+    if (!_particleView2 || !_view2 || !_particleWindow2) return;
+    CGRect f = [self rhythmScreenFrame2];
+    CGFloat up = MAX(f.size.height * 3.4, 340);
+    f.origin.y -= up;
+    f.size.height += up + f.size.height * 1.8;
+    _particleWindow2.frame = f;
+    _particleView2.frame = _particleWindow2.bounds;
+    _particleView2.rhythmHeight = [self rhythmScreenFrame2].size.height;
+    _particleView2.rhythmTop = up;
 }
 - (void)applyPrefs {
     RHPrefs *p = RHPrefs.shared;
@@ -2718,6 +2898,47 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _particleView.particlesSpeed = p.particlesSpeed;
     if (!p.particles) [_particleView clearParticles];
     [self syncParticleFrame];
+    // Second module (v1.5.0): independent core settings; particle
+    // style/density/size/speed, glass intensity, opacity, mirror,
+    // sensitivity and display scope follow module 1.
+    {
+        CGFloat w2 = MIN((CGFloat)p.m2Width, screen.size.width);
+        CGFloat h2 = (CGFloat)p.m2Height;
+        CGFloat cx2 = screen.size.width * (CGFloat)p.m2PosX / 100.0;
+        CGFloat cy2 = screen.size.height * (CGFloat)p.m2PosY / 100.0;
+        _baseFrame2 = CGRectMake(cx2 - w2 / 2, cy2 - h2 / 2, w2, h2);
+        if (!_dragging2) { _islandAvoiding2 = NO; _islandSide2 = 0; }
+        [self setRhythmScreenFrame2:CGRectOffset(_baseFrame2, _islandOffsetX2, 0)];
+        _view2.style = p.m2Style;
+        _view2.mirror = p.mirror;
+        _view2.rainbow = [p.m2Color isEqualToString:@"rainbow"];
+        _view2.gradient = p.gradient && !_view2.rainbow;
+        _view2.alpha = _view.alpha;
+        _view2.glass = p.m2Glass;
+        _view2.glassIntensity = p.glassIntensity;
+        _particleView2.style = p.m2Style;
+        _particleView2.mirror = p.mirror;
+        _particleView2.rainbow = _view2.rainbow;
+        _particleView2.gradient = _view2.gradient;
+        _particleView2.alpha = _view.alpha;
+        _particleView2.glass = p.m2Glass;
+        _particleView2.particlesEnabled = p.m2Particles;
+        _particleView2.particlesStyle = p.particlesStyle;
+        // Split the particle budget when both modules emit.
+        double densityK = p.module2Enabled ? 0.7 : 1.0;
+        _particleView.particlesDensity = p.particlesDensity * densityK;
+        _particleView2.particlesDensity = p.particlesDensity * densityK;
+        _particleView2.particlesSize = p.particlesSize;
+        _particleView2.particlesSpeed = p.particlesSpeed;
+        if (!p.m2Particles || !p.module2Enabled) [_particleView2 clearParticles];
+        [self syncParticleFrame2];
+        _window2.userInteractionEnabled = YES;
+        _window2.rootViewController.view.userInteractionEnabled = NO;
+        _particleWindow2.userInteractionEnabled = NO;
+        _particleView2.userInteractionEnabled = NO;
+        _view2.userInteractionEnabled = YES;
+        _window2.dragEnabled = p.enabled && p.module2Enabled;
+    }
     [self probeRealAudio];
     if (!p.realAudio) {
         [self writeRealStatus:@"真实音频开关已关（模拟中）"];
@@ -2743,6 +2964,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     [self updateVisibility];
     [self updateRealAudioPlayback];
     [self updateIslandAvoidanceAnimated:YES];
+    [self updateIslandAvoidance2Animated:YES];
 }
 
 - (void)updateVisibility {
@@ -2769,7 +2991,16 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _window.hidden = !rhythmShow;
     _window.dragEnabled = rhythmShow;
     _particleWindow.hidden = !particleShow;
-    _link.paused = !(rhythmShow || particleShow);
+    BOOL rhythm2Show = rhythmShow && p.module2Enabled;
+    BOOL particle2Show = p.enabled && p.module2Enabled && p.m2Particles &&
+                         inScope && (_provider.playing || p.showWhenPaused ||
+                                     p.particlesAlways);
+    _view2.hidden = !rhythm2Show;
+    _particleView2.hidden = !particle2Show;
+    _window2.hidden = !rhythm2Show;
+    _window2.dragEnabled = rhythm2Show;
+    _particleWindow2.hidden = !particle2Show;
+    _link.paused = !(rhythmShow || particleShow || rhythm2Show || particle2Show);
     // v1.4.7 perf: 60 fps only while music plays; resident/paused
     // ambient animation runs at 30 fps (half the draw cost).
     NSInteger fps = _provider.playing ? 60 : 30;
@@ -2838,9 +3069,49 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     if (!_particleView.hidden &&
         (_particleView.playing || [_particleView hasParticles]))
         [_particleView setNeedsDisplay];
+    // Second module (v1.5.0): own level provider so bar counts
+    // and smoothing stay independent.
+    if (p.module2Enabled && (!_view2.hidden || !_particleView2.hidden)) {
+        _provider2.playing = _provider.playing;
+        _view2.levels = [_provider2 levelsForCount:p.m2Bars time:link.timestamp
+                                       sensitivity:p.sensitivity];
+        if (!_provider.playing && (p.showWhenPaused || p.particlesAlways)) {
+            NSMutableArray *wave2 = [NSMutableArray arrayWithCapacity:p.m2Bars];
+            for (NSInteger i = 0; i < p.m2Bars; i++) {
+                double v = 0.10 + 0.06 * sin(link.timestamp * 2.0 + i * 0.55 + 1.3);
+                [wave2 addObject:@(v)];
+            }
+            _view2.levels = wave2;
+        }
+        _view2.huePhase = _view.huePhase;
+        if (!_cachedPrimary2 || ![p.m2Color isEqualToString:_cachedColorName2] ||
+            _cachedRGB2[0] != p.m2ColorR || _cachedRGB2[1] != p.m2ColorG ||
+            _cachedRGB2[2] != p.m2ColorB ||
+            ([p.m2Color isEqualToString:@"artwork"] &&
+             _view2.primaryColor != _artworkColor)) {
+            _cachedColorName2 = p.m2Color;
+            _cachedRGB2[0] = p.m2ColorR; _cachedRGB2[1] = p.m2ColorG;
+            _cachedRGB2[2] = p.m2ColorB;
+            _cachedPrimary2 = [self resolvedColorForName:p.m2Color
+                                                       r:p.m2ColorR g:p.m2ColorG b:p.m2ColorB];
+            _view2.primaryColor = _cachedPrimary2;
+            _view2.secondaryColor = _cachedSecondary;
+            _particleView2.primaryColor = _cachedPrimary2;
+            _particleView2.secondaryColor = _cachedSecondary;
+        }
+        if (!_view2.hidden) [_view2 setNeedsDisplay];
+        _particleView2.levels = _view2.levels;
+        _particleView2.huePhase = _view.huePhase;
+        _particleView2.playing = _provider.playing || p.particlesAlways;
+        _particleView2.constantRate = !_provider.playing && p.particlesAlways;
+        if (!_particleView2.hidden &&
+            (_particleView2.playing || [_particleView2 hasParticles]))
+            [_particleView2 setNeedsDisplay];
+    }
     if (link.timestamp - _lastIslandCheck > 0.06) {
         _lastIslandCheck = link.timestamp;
         [self updateIslandAvoidanceAnimated:YES];
+        [self updateIslandAvoidance2Animated:YES];
     }
     static CFTimeInterval lastCheck;
     if (link.timestamp - lastCheck > 0.5) {
@@ -2856,42 +3127,71 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     return YES; // long press + pan together make one drag
 }
 
-- (void)finishDrag {
-    _dragging = NO;
-    _dragArmed = NO;
+- (void)finishDragForModule2:(BOOL)m2 {
     CGRect screen = UIScreen.mainScreen.bounds;
-    // Save the baseline position: subtract the temporary
-    // horizontal avoidance offset so repeated drags cannot
-    // drift sideways.
-    double x = (_window.center.x - _islandOffsetX) / screen.size.width * 100.0;
-    double y = _window.center.y / screen.size.height * 100.0;
-    [RHPrefs.shared writePosX:x posY:y];
+    // v1.5.0: the dropped VISIBLE position becomes the new
+    // baseline. Subtracting the avoidance offset here (old code)
+    // shifted the baseline back toward the island, so avoidance
+    // then judged the wrong frame and appeared to stop working
+    // after a drag. Reset avoidance state and re-evaluate from
+    // the dropped frame: overlapping the island slides away,
+    // clear of it stays put, repeated drags do not drift.
+    if (m2) {
+        _dragging2 = NO; _dragArmed2 = NO;
+        double x = _window2.center.x / screen.size.width * 100.0;
+        double y = _window2.center.y / screen.size.height * 100.0;
+        _islandOffsetX2 = 0; _islandTargetX2 = 0;
+        _islandAvoiding2 = NO; _islandSide2 = 0;
+        [RHPrefs.shared writeM2PosX:x posY:y];
+    } else {
+        _dragging = NO; _dragArmed = NO;
+        double x = _window.center.x / screen.size.width * 100.0;
+        double y = _window.center.y / screen.size.height * 100.0;
+        _islandOffsetX = 0; _islandTargetX = 0;
+        _islandAvoiding = NO; _islandSide = 0;
+        [RHPrefs.shared writePosX:x posY:y];
+    }
+    _cachedIslandTime = 0;
     CFNotificationCenterPostNotification(
         CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge CFStringRef)kRHReloadNotification, NULL, NULL, YES);
-    _bgSampleTime = 0; // resample background at the new position
+    _bgSampleTime = 0;
     [self applyPrefs];
 }
 
 - (void)handleLongPress:(UILongPressGestureRecognizer *)press {
     if (!RHPrefs.shared.enabled) return;
+    BOOL m2 = (press.view == _view2);
+    if (m2 && !RHPrefs.shared.module2Enabled) return;
     if (press.state == UIGestureRecognizerStateBegan) {
-        _dragArmed = YES;
-        _dragging = YES; // avoidance pauses while dragging
-        [_window.layer removeAllAnimations];
+        if (m2) {
+            _dragArmed2 = YES; _dragging2 = YES;
+            [_window2.layer removeAllAnimations];
+        } else {
+            _dragArmed = YES; _dragging = YES;
+            [_window.layer removeAllAnimations];
+        }
     } else if (press.state == UIGestureRecognizerStateEnded ||
                press.state == UIGestureRecognizerStateCancelled ||
                press.state == UIGestureRecognizerStateFailed) {
-        if (_dragArmed) [self finishDrag];
+        if (m2 ? _dragArmed2 : _dragArmed) [self finishDragForModule2:m2];
     }
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
-    if (!RHPrefs.shared.enabled || !_dragArmed) return;
+    if (!RHPrefs.shared.enabled) return;
+    BOOL m2 = (pan.view == _view2);
+    if (m2 ? !_dragArmed2 : !_dragArmed) return;
     CGPoint translation = [pan translationInView:nil];
-    _window.center = CGPointMake(_window.center.x + translation.x,
-                                 _window.center.y + translation.y);
-    [self syncParticleFrame];
+    if (m2) {
+        _window2.center = CGPointMake(_window2.center.x + translation.x,
+                                      _window2.center.y + translation.y);
+        [self syncParticleFrame2];
+    } else {
+        _window.center = CGPointMake(_window.center.x + translation.x,
+                                     _window.center.y + translation.y);
+        [self syncParticleFrame];
+    }
     [pan setTranslation:CGPointZero inView:nil];
 }
 @end

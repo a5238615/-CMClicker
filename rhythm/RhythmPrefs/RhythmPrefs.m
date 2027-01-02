@@ -83,6 +83,9 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"glass", @"glassIntensity",
         @"particles", @"particlesStyle", @"particlesDensity",
         @"particlesSize", @"particlesSpeed", @"particlesAlways",
+        @"module2Enabled", @"m2Style", @"m2PosX", @"m2PosY",
+        @"m2Width", @"m2Height", @"m2Bars", @"m2Color",
+        @"m2ColorR", @"m2ColorG", @"m2ColorB", @"m2Glass", @"m2Particles",
     ];
 }
 
@@ -238,8 +241,33 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       titles:@[@"仅主屏幕", @"主屏幕 + 锁屏", @"始终显示"]
                       values:@[@0, @1, @2] default:@1],
         ]],
+        [RHSection section:@"律动模块 2"
+                    footer:@"第二个独立律动，可与模块 1 同时显示，各自长按中央拖动、各自灵动岛避让。特效种类/密度/大小/速度、玻璃强度、不透明度、镜像、灵敏度、显示范围跟随模块 1。"
+                      rows:@[
+            [RHRow switchRow:@"启用律动模块 2" key:@"module2Enabled" default:NO],
+            [RHRow choiceRow:@"模块2 种类" key:@"m2Style"
+                      titles:@[@"条形", @"波浪", @"圆点", @"环形", @"线条", @"块状", @"胶囊", @"中心扩散"]
+                      values:@[@0, @1, @2, @3, @4, @5, @6, @7] default:@6],
+            [RHRow sliderRow:@"模块2 横向位置 %" key:@"m2PosX" min:0 max:100 default:50 integer:NO],
+            [RHRow sliderRow:@"模块2 纵向位置 %" key:@"m2PosY" min:0 max:100 default:18 integer:NO],
+            [RHRow sliderRow:@"模块2 宽度" key:@"m2Width" min:50 max:430 default:240 integer:NO],
+            [RHRow sliderRow:@"模块2 高度" key:@"m2Height" min:20 max:300 default:48 integer:NO],
+            [RHRow sliderRow:@"模块2 条数" key:@"m2Bars" min:8 max:64 default:24 integer:YES],
+            [RHRow choiceRow:@"模块2 颜色" key:@"m2Color"
+                      titles:@[@"跟随封面", @"彩虹渐变", @"自定义 RGB", @"白色", @"黑色", @"红色",
+                               @"橙色", @"黄色", @"绿色", @"青色", @"蓝色", @"紫色", @"粉色"]
+                      values:@[@"artwork", @"rainbow", @"custom", @"white", @"black", @"red",
+                               @"orange", @"yellow", @"green", @"cyan", @"blue",
+                               @"purple", @"pink"]
+                     default:@"cyan"],
+            [RHRow sliderRow:@"模块2 自定义 红 R" key:@"m2ColorR" min:0 max:255 default:255 integer:YES],
+            [RHRow sliderRow:@"模块2 自定义 绿 G" key:@"m2ColorG" min:0 max:255 default:45 integer:YES],
+            [RHRow sliderRow:@"模块2 自定义 蓝 B" key:@"m2ColorB" min:0 max:255 default:149 integer:YES],
+            [RHRow switchRow:@"模块2 液态玻璃" key:@"m2Glass" default:YES],
+            [RHRow switchRow:@"模块2 粒子特效" key:@"m2Particles" default:YES],
+        ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.4.9 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.5.0 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
