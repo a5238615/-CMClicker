@@ -82,7 +82,7 @@ static NSArray<NSString *> *RHAllKeys(void) {
         @"realAudio", @"adaptiveColor", @"islandAvoid",
         @"glass", @"glassIntensity",
         @"particles", @"particlesStyle", @"particlesDensity",
-        @"particlesSize", @"particlesSpeed", @"particlesAlways",
+        @"particlesSize", @"particlesSpeed", @"particlesAlways", @"frameRateMode",
         @"module2Enabled", @"m2Style", @"m2PosX", @"m2PosY",
         @"m2Width", @"m2Height", @"m2Bars", @"m2Color",
         @"m2ColorR", @"m2ColorG", @"m2ColorB", @"m2Glass", @"m2Particles",
@@ -241,6 +241,9 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow choiceRow:@"显示范围" key:@"displayScope"
                       titles:@[@"仅主屏幕", @"主屏幕 + 锁屏", @"始终显示"]
                       values:@[@0, @1, @2] default:@1],
+            [RHRow choiceRow:@"帧率模式" key:@"frameRateMode"
+                      titles:@[@"流畅（30帧）", @"省电（20帧）"]
+                      values:@[@0, @1] default:@0],
         ]],
         [RHSection section:@"律动模块 2"
                     footer:@"第二个独立律动，可与模块 1 同时显示，各自用滑杆调位置、各自灵动岛避让，完全触摸穿透。特效种类/密度/大小/速度、玻璃强度、不透明度、镜像、灵敏度、显示范围跟随模块 1。"
@@ -268,7 +271,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow switchRow:@"模块2 粒子特效" key:@"m2Particles" default:YES],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.5.7 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.5.8 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],

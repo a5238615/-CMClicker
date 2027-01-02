@@ -1,4 +1,13 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
+// v1.5.8: performance pass (lag/heat): frame rate capped at
+// 30 fps playing / 15 fps resident (frameRateMode eco: 20/10),
+// levels travel as C buffers (no NSNumber boxing), provider
+// coefficients + gaussian table cached, palette/glass colors
+// cached and indexed directly, glass shapes drawn with CG
+// paths (no per-bar UIBezierPath/UIColor allocation), particle
+// layer redraws only its dirty rect at 2x scale, spawn capped
+// per frame, timers/island/mount/MediaRemote checks throttled.
+// Mounting/passthrough/visuals unchanged from v1.5.7.
 // v1.5.7: in-app passthrough fix. v1.5.6's higher SpringBoard
 // host window restored "always show" inside apps but swallowed
 // touches there (same class of problem as the status-bar
@@ -129,6 +138,7 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) double particlesSize;    // 50-200 %
 @property (nonatomic) double particlesSpeed;   // 50-200 %
 @property (nonatomic) BOOL particlesAlways; // effects resident without music (default off)
+@property (nonatomic) NSInteger frameRateMode; // 0 smooth 30/15fps, 1 eco 20/10fps (v1.5.8)
 // Second rhythm module (v1.5.0), independent core settings.
 @property (nonatomic) BOOL module2Enabled;
 @property (nonatomic) NSInteger m2Style;
@@ -198,6 +208,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     _particlesSize  = RHClamp(RHDoublePref(@"particlesSize", 100), 50, 200);
     _particlesSpeed = RHClamp(RHDoublePref(@"particlesSpeed", 100), 50, 200);
     _particlesAlways = RHBoolPref(@"particlesAlways", NO);
+    _frameRateMode = (NSInteger)RHClamp(RHDoublePref(@"frameRateMode", 0), 0, 1);
     _module2Enabled = RHBoolPref(@"module2Enabled", NO);
     _m2Style = (NSInteger)RHClamp(RHDoublePref(@"m2Style", 6), 0, 7);
     _m2PosX = RHClamp(RHDoublePref(@"m2PosX", 50), 0, 100);
@@ -231,16 +242,35 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 
 @interface RHLevelProvider : NSObject
 @property (nonatomic) BOOL playing;
-- (NSArray<NSNumber *> *)levelsForCount:(NSInteger)count time:(CFTimeInterval)t
+- (const double *)levelsBufferForCount:(NSInteger)count time:(CFTimeInterval)t
                             sensitivity:(double)sensitivity;
 @end
 
+static double RHGauss(double x) {
+    // exp(-x^2) via a 0.05-step table; x beyond 3 is ~0.
+    static double table[61];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (int i = 0; i <= 60; i++) {
+            double v = i * 0.05;
+            table[i] = exp(-v * v);
+        }
+    });
+    double ax = fabs(x);
+    if (ax >= 3.0) return 0;
+    return table[(NSInteger)(ax * 20.0 + 0.5)];
+}
 @implementation RHLevelProvider {
     // v1.4.7 perf: plain C buffers, no NSNumber boxing per band.
     double _smoothed[64];
     double _peaks[64];
     double _seeds[64];
-    NSMutableArray<NSNumber *> *_out; // reused output array
+    double _outBuf[64]; // reused output, no NSNumber boxing (v1.5.8)
+    // Cached per-count coefficients (v1.5.8): recomputed only
+    // when the bar count changes, not every frame.
+    NSInteger _coefCount;
+    double _bassK[64], _snareK[64], _midK[64], _midPhase[64];
+    double _highK[64], _highPhase[64], _jitterPhase[64];
     double _beatPhase;      // 0-1 within the current beat
     double _beatInterval;   // seconds per beat, drifts slowly
     double _beatAccent;     // random strength of the current beat
@@ -256,7 +286,6 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
 }
 - (instancetype)init {
     if ((self = [super init])) {
-        _out = [NSMutableArray array];
         for (int i = 0; i < 64; i++) {
             _smoothed[i] = 0;
             _peaks[i] = 0;
@@ -272,7 +301,7 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     return self;
 }
 
-- (NSArray<NSNumber *> *)levelsForCount:(NSInteger)count time:(CFTimeInterval)t
+- (const double *)levelsBufferForCount:(NSInteger)count time:(CFTimeInterval)t
                             sensitivity:(double)sensitivity {
     count = MIN(MAX(count, 1), 64);
     if (!isfinite(sensitivity)) sensitivity = 100;
@@ -325,27 +354,36 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
         _dynamics += (_dynamicsTarget - _dynamics) * MIN(dt * 0.35, 1.0);
     }
 
+    if (_coefCount != count) {
+        _coefCount = count;
+        for (NSInteger i = 0; i < count; i++) {
+            double frac = count > 1 ? (double)i / (double)(count - 1) : 0;
+            double seed = _seeds[i % 64];
+            _bassK[i] = exp(-frac * 3.4);
+            _snareK[i] = RHGauss((frac - 0.58) / 0.26);
+            _midK[i] = RHGauss((frac - 0.42) / 0.30);
+            _midPhase[i] = seed * 31.0;
+            _highK[i] = pow(frac, 1.6);
+            _highPhase[i] = frac * 26.0 + seed * 7.0;
+            _jitterPhase[i] = seed * 91.0;
+            (void)seed;
+        }
+    }
     double targets[64];
     for (NSInteger i = 0; i < count; i++) {
         double frac = count > 1 ? (double)i / (double)(count - 1) : 0;
         double seed = _seeds[i % 64];
-        // Bass: kick transient concentrated at the low end.
-        double bass = exp(-frac * 3.4) * (0.22 + 0.95 * beat);
-        // Snare body around the upper mids.
-        double snare = exp(-pow((frac - 0.58) / 0.26, 2)) * _snare;
-        // Melody: discrete note bump + a quieter harmonic above it.
-        double note = exp(-pow((frac - _noteCenter) / 0.13, 2)) * _noteStrength;
-        double harmonic = exp(-pow((frac - MIN(_noteCenter + 0.22, 0.97)) / 0.09, 2))
+        double bass = _bassK[i] * (0.22 + 0.95 * beat);
+        double snare = _snareK[i] * _snare;
+        double note = RHGauss((frac - _noteCenter) / 0.13) * _noteStrength;
+        double harmonic = RHGauss((frac - MIN(_noteCenter + 0.22, 0.97)) / 0.09)
                           * _noteStrength * 0.35;
-        // Mid body: slow swell, much weaker than the note events.
-        double mid = exp(-pow((frac - 0.42) / 0.30, 2)) *
-                     (0.16 + 0.22 * (0.5 + 0.5 * sin(t * (2.2 + seed * 3.0) + seed * 31.0)));
-        // High: hats on the offbeat plus fast shimmer.
-        double high = pow(frac, 1.6) *
+        double mid = _midK[i] *
+                     (0.16 + 0.22 * (0.5 + 0.5 * sin(t * (2.2 + seed * 3.0) + _midPhase[i])));
+        double high = _highK[i] *
                       (0.14 + 0.65 * offbeat) *
-                      (0.5 + 0.5 * sin(t * (9.0 + seed * 11.0) + frac * 26.0));
-        // Per-band jitter: real spectra are never perfectly smooth.
-        double jitter = 0.05 * sin(t * (23.0 + seed * 29.0) + seed * 91.0);
+                      (0.5 + 0.5 * sin(t * (9.0 + seed * 11.0) + _highPhase[i]));
+        double jitter = 0.05 * sin(t * (23.0 + seed * 29.0) + _jitterPhase[i]);
         double v = self.playing
             ? RHClamp((bass + snare + note + harmonic + mid + high + jitter)
                       * 0.68 * _dynamics * scale, 0.015, 1.0)
@@ -361,26 +399,28 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
         raw[i] = RHClamp(v, 0.0, 1.0);
     }
     // Fast attack, slow release, peak-hold with gravity fall.
-    if ((NSInteger)_out.count != count) {
-        [_out removeAllObjects];
-        for (NSInteger i = 0; i < count; i++) [_out addObject:@0];
-    }
+    // Coefficients are dt-based (v1.5.8) so motion looks the
+    // same at 30/20 fps as it did at 60: 0.78/0.16 per 1/60s
+    // frame == rates ~90.8/s and ~10.5/s.
+    double attackK = 1.0 - exp(-dt * 90.8);
+    double releaseK = 1.0 - exp(-dt * 10.5);
+    double peakFall = dt * 60.0;
     for (NSInteger i = 0; i < count; i++) {
         double target = raw[i];
         double cur = _smoothed[i % 64];
-        double coeff = target > cur ? 0.78 : 0.16;
+        double coeff = target > cur ? attackK : releaseK;
         cur += (target - cur) * coeff;
         if (!isfinite(cur)) cur = 0;
         cur = RHClamp(cur, 0.0, 1.0);
         _smoothed[i % 64] = cur;
         double peak = _peaks[i % 64];
-        peak = MAX(cur, peak - 0.012 - peak * 0.03);
+        peak = MAX(cur, peak - (0.012 + peak * 0.03) * peakFall);
         if (!isfinite(peak)) peak = cur;
         peak = RHClamp(peak, 0.0, 1.0);
         _peaks[i % 64] = peak;
-        _out[i] = @(RHClamp(MAX(cur, peak * 0.92), 0.0, 1.0));
+        _outBuf[i] = RHClamp(MAX(cur, peak * 0.92), 0.0, 1.0);
     }
-    return _out;
+    return _outBuf;
 }
 @end
 
@@ -462,7 +502,7 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 }
 
 @interface RHView : UIView
-@property (nonatomic, strong) NSArray<NSNumber *> *levels;
+- (void)setLevelBuffer:(const double *)buf count:(NSInteger)count;
 @property (nonatomic, strong) UIColor *primaryColor;
 @property (nonatomic, strong) UIColor *secondaryColor;
 @property (nonatomic) BOOL gradient;
@@ -476,13 +516,43 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 @property (nonatomic) double glassIntensity; // 0-100
 @end
 
+// Add a rounded rect to the current CG path (no allocation).
+static void RHAddRoundedRect(CGContextRef ctx, CGRect r, CGFloat radius) {
+    radius = MIN(radius, MIN(r.size.width, r.size.height) / 2);
+    CGFloat x = r.origin.x, y = r.origin.y;
+    CGFloat w = r.size.width, h = r.size.height;
+    CGContextMoveToPoint(ctx, x + radius, y);
+    CGContextAddLineToPoint(ctx, x + w - radius, y);
+    CGContextAddArc(ctx, x + w - radius, y + radius, radius,
+                    -M_PI_2, 0, 0);
+    CGContextAddLineToPoint(ctx, x + w, y + h - radius);
+    CGContextAddArc(ctx, x + w - radius, y + h - radius, radius,
+                    0, M_PI_2, 0);
+    CGContextAddLineToPoint(ctx, x + radius, y + h);
+    CGContextAddArc(ctx, x + radius, y + h - radius, radius,
+                    M_PI_2, M_PI, 0);
+    CGContextAddLineToPoint(ctx, x, y + radius);
+    CGContextAddArc(ctx, x + radius, y + radius, radius,
+                    M_PI, M_PI * 1.5, 0);
+    CGContextClosePath(ctx);
+}
 @implementation RHView {
     // Level history for center diffusion (style 7): snapshots of the
     // spectrum with timestamps, so columns farther from the center
     // can replay the center's motion with a distance-based delay —
     // a drum hit jumps at the center first, then the ripple travels
     // outward to both sides with natural attenuation.
-    NSMutableArray<NSDictionary *> *_history;
+    // Diffusion history as a C ring (v1.5.8, no dict/NSNumber).
+    struct { double t; double levels[64]; NSInteger count; } _hist[48];
+    NSInteger _histHead;  // next write slot
+    NSInteger _histCount;
+    double _levelBuf[64];
+    NSInteger _levelCount;
+    // Cached glass colors, rebuilt with the palette (v1.5.8).
+    UIColor *_glassEdge, *_glassRed, *_glassCyan, *_glassBottom;
+    UIColor *_glassGlow, *_glassTop, *_glassCore;
+    double _energyCache[48];
+    double _energyStamp[48];
     // v1.4.7 perf: 17-step color palette + parallel glass palette,
     // rebuilt only when colors/flags/hue-step actually change.
     NSArray<UIColor *> *_palette;
@@ -500,30 +570,35 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         self.userInteractionEnabled = NO;
         _primaryColor = UIColor.whiteColor;
         _secondaryColor = UIColor.systemPinkColor;
-        _levels = @[];
         _bgLuminance = -1;
         _glass = YES;
         _glassIntensity = 70;
-        _history = [NSMutableArray array];
     }
     return self;
 }
-- (void)setLevels:(NSArray<NSNumber *> *)levels {
-    // v1.4.7 perf: no copy and no history bookkeeping unless the
-    // diffusion style actually replays snapshots.
-    if (self.style != 7) { _levels = levels; return; }
-    _levels = [levels copy];
-    if (!_levels.count) return;
+- (void)setLevelBuffer:(const double *)buf count:(NSInteger)count {
+    count = MIN(MAX(count, 0), 64);
+    _levelCount = count;
+    if (buf && count) memcpy(_levelBuf, buf, sizeof(double) * count);
+    if (self.style != 7 || !count) return;
     CFTimeInterval now = CACurrentMediaTime();
-    NSDictionary *last = _history.lastObject;
-    if (last && now - [last[@"t"] doubleValue] < 0.012) {
-        _history[_history.count - 1] = @{@"t": @(now), @"levels": _levels};
+    NSInteger last = (_histHead + 47) % 48;
+    if (_histCount && now - _hist[last].t < 0.012) {
+        _hist[last].t = now;
+        _hist[last].count = count;
+        memcpy(_hist[last].levels, _levelBuf, sizeof(double) * count);
     } else {
-        [_history addObject:@{@"t": @(now), @"levels": _levels}];
+        _hist[_histHead].t = now;
+        _hist[_histHead].count = count;
+        memcpy(_hist[_histHead].levels, _levelBuf, sizeof(double) * count);
+        _histHead = (_histHead + 1) % 48;
+        if (_histCount < 48) _histCount++;
     }
-    while (_history.count > 2 &&
-           now - [_history.firstObject[@"t"] doubleValue] > 0.7) {
-        [_history removeObjectAtIndex:0];
+    // Drop entries older than the max ripple delay window.
+    while (_histCount > 2) {
+        NSInteger oldest = (_histHead - _histCount + 96) % 48;
+        if (now - _hist[oldest].t <= 0.7) break;
+        _histCount--;
     }
 }
 // Center-diffusion level for column i (v1.2.8 rework). The v1.2.7
@@ -538,38 +613,64 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 // mild (edges keep ~78%) so every column moves. Mirror on = strict
 // symmetry; mirror off = slight left/right delay asymmetry.
 - (double)diffusionLevelAt:(NSInteger)i count:(NSInteger)count {
-    if (!count || !self.levels.count) return 0;
+    if (!count || !_levelCount) return 0;
     double frac = count > 1 ? (double)i / (double)(count - 1) : 0.5;
-    double dist = fabs(frac - 0.5) * 2.0; // 0 center, 1 edge
+    double dist = fabs(frac - 0.5) * 2.0;
     double side = frac < 0.5 ? (self.mirror ? 1.0 : 0.88)
                              : (self.mirror ? 1.0 : 1.12);
     double delay = dist * 0.28 * side;
     CFTimeInterval target = CACurrentMediaTime() - delay;
-    NSArray<NSNumber *> *snap = self.levels;
-    for (NSDictionary *entry in _history) {
-        if ([entry[@"t"] doubleValue] <= target) snap = entry[@"levels"];
-        else break;
+    const double *snap = _levelBuf;
+    NSInteger snapCount = _levelCount;
+    // Oldest-to-newest scan; energy envelope cached per snapshot
+    // slot in static arrays keyed by (slot,time) so the per-column
+    // cost is O(1) amortized instead of O(count) (v1.5.8).
+    double energy = -1;
+    for (NSInteger k = 0; k < _histCount; k++) {
+        NSInteger slot = (_histHead - _histCount + k + 96) % 48;
+        if (_hist[slot].t <= target) {
+            snap = _hist[slot].levels;
+            snapCount = _hist[slot].count;
+            if (_energyStamp[slot] == _hist[slot].t) {
+                energy = _energyCache[slot];
+            } else {
+                double peak = 0, sum = 0, weight = 0;
+                NSInteger n = snapCount;
+                for (NSInteger j = 0; j < n; j++) {
+                    double jf = n > 1 ? (double)j / (double)(n - 1) : 0;
+                    double v = snap[j];
+                    peak = MAX(peak, v * (1.0 - 0.35 * jf));
+                    double wgt = 1.0 - 0.6 * jf;
+                    sum += v * wgt;
+                    weight += wgt;
+                }
+                double avg = weight > 0 ? sum / weight : 0;
+                energy = RHClamp(0.78 * peak + 0.55 * avg, 0.0, 1.0);
+                _energyCache[slot] = energy;
+                _energyStamp[slot] = _hist[slot].t;
+            }
+        } else break;
     }
-    if (!snap.count) snap = self.levels;
-    NSInteger n = (NSInteger)snap.count;
-    // Delayed energy envelope: peak (mildly bass-weighted) plus the
-    // bass-weighted average, gained so the ripple reaches the edges.
-    double peak = 0, energy = 0, weight = 0;
-    for (NSInteger j = 0; j < n; j++) {
-        double jf = n > 1 ? (double)j / (double)(n - 1) : 0;
-        double v = snap[j].doubleValue;
-        peak = MAX(peak, v * (1.0 - 0.35 * jf));
-        double wgt = 1.0 - 0.6 * jf;
-        energy += v * wgt;
-        weight += wgt;
+    if (energy < 0) { // no snapshot old enough: use current levels
+        double peak = 0, sum = 0, weight = 0;
+        NSInteger n = _levelCount;
+        for (NSInteger j = 0; j < n; j++) {
+            double jf = n > 1 ? (double)j / (double)(n - 1) : 0;
+            double v = _levelBuf[j];
+            peak = MAX(peak, v * (1.0 - 0.35 * jf));
+            double wgt = 1.0 - 0.6 * jf;
+            sum += v * wgt;
+            weight += wgt;
+        }
+        double avg = weight > 0 ? sum / weight : 0;
+        energy = RHClamp(0.78 * peak + 0.55 * avg, 0.0, 1.0);
+        snap = _levelBuf;
+        snapCount = _levelCount;
     }
-    energy = weight > 0 ? energy / weight : 0;
-    energy = RHClamp(0.78 * peak + 0.55 * energy, 0.0, 1.0);
-    // Mirrored local bin, compressed toward the mids so edge columns
-    // are not mapped onto silent extreme-treble bins.
+    NSInteger n = snapCount;
     NSInteger idx = (NSInteger)llround(dist * 0.65 * (double)(n - 1));
     idx = MIN(MAX(idx, 0), n - 1);
-    double local = snap[idx].doubleValue;
+    double local = snap[idx];
     double atten = 1.0 - 0.22 * dist;
     double v = (0.72 * energy + 0.32 * local) * atten;
     if (!isfinite(v)) v = 0;
@@ -582,14 +683,14 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         idx = i < half ? i : (count - 1 - i);
         idx = (NSInteger)llround((double)idx / MAX(1, half - 1) * (count - 1));
     }
-    idx = MIN(MAX(idx, 0), (NSInteger)self.levels.count - 1);
-    return self.levels.count ? self.levels[idx].doubleValue : 0;
+    idx = MIN(MAX(idx, 0), _levelCount - 1);
+    return _levelCount ? _levelBuf[idx] : 0;
 }
 - (void)ensurePalette {
     NSInteger stamp = (self.rainbow ? 1 : 0) | (self.gradient ? 2 : 0) |
         (self.adaptiveColor ? 4 : 0) |
         ((NSInteger)llround(RHClamp(self.bgLuminance, -1, 1) * 50) << 3) |
-        ((NSInteger)llround(self.huePhase * 90) << 10) |
+        ((NSInteger)llround(self.huePhase * 36) << 10) |
         ((NSInteger)llround([self glassK] * 20) << 18);
     if (_palette && stamp == _palStamp &&
         _palPrimary == self.primaryColor && _palSecondary == self.secondaryColor)
@@ -606,7 +707,23 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     }
     _palette = pal;
     _glassPalette = gpal;
+    double k = [self glassK];
+    _glassEdge = [UIColor colorWithWhite:1 alpha:0.25 + 0.60 * k];
+    _glassRed = [UIColor colorWithRed:1 green:0.25 blue:0.35 alpha:0.38 * k];
+    _glassCyan = [UIColor colorWithRed:0.2 green:0.9 blue:1 alpha:0.38 * k];
+    _glassBottom = [UIColor colorWithWhite:1 alpha:0.30 * k];
+    _glassGlow = [UIColor colorWithWhite:1 alpha:0.28 * k];
+    _glassTop = [UIColor colorWithWhite:1 alpha:0.45 * k];
+    _glassCore = [UIColor colorWithWhite:1 alpha:0.65 * k];
     _paletteVersion++;
+}
+// Direct palette index; caller must have run ensurePalette once
+// for this draw (v1.5.8: no per-bar stamp recomputation).
+- (UIColor *)paletteColorAtFrac:(double)frac {
+    return _palette[(NSInteger)llround(RHClamp(frac, 0, 1) * 16)];
+}
+- (UIColor *)glassPaletteColorAtFrac:(double)frac {
+    return _glassPalette[(NSInteger)llround(RHClamp(frac, 0, 1) * 16)];
 }
 - (UIColor *)colorAtFrac:(double)frac {
     [self ensurePalette];
@@ -684,11 +801,6 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     }
     return [color colorWithAlphaComponent:1.0 - 0.42 * k];
 }
-- (UIColor *)cachedGlassColor:(UIColor *)color {
-    [self ensurePalette];
-    NSUInteger idx = [_palette indexOfObjectIdenticalTo:color];
-    return idx == NSNotFound ? [self glassFillColor:color] : _glassPalette[idx];
-}
 - (CGGradientRef)glassHighlightGradient {
     static CGGradientRef grad;
     static dispatch_once_t once;
@@ -703,90 +815,98 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 }
 // Draw one closed shape as liquid glass. simple=YES (tiny repeated
 // shapes like LED blocks) skips dispersion/gradient passes.
-- (void)drawGlassPath:(UIBezierPath *)path rect:(CGRect)rect
-                color:(UIColor *)color simple:(BOOL)simple {
+// v1.5.8: CG paths + cached colors only; zero allocation per bar.
+// Caller must have run ensurePalette (glass colors cached there).
+// glassColor is the palette glass fill for this column.
+- (void)drawGlassRect:(CGRect)rect radius:(CGFloat)radius
+           glassColor:(UIColor *)glassColor simple:(BOOL)simple {
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     double k = [self glassK];
     if (!simple && k > 0.03) {
-        // Chromatic dispersion: red/cyan edge ghosts offset sideways.
         CGFloat off = MAX(0.6, MIN(2.0, rect.size.width * 0.06)) * k;
         CGContextSaveGState(ctx);
         CGContextTranslateCTM(ctx, -off, 0);
-        [[UIColor colorWithRed:1 green:0.25 blue:0.35 alpha:0.38 * k] setStroke];
-        path.lineWidth = 1.0;
-        [path stroke];
+        [_glassRed setStroke];
+        CGContextSetLineWidth(ctx, 1.0);
+        CGContextBeginPath(ctx);
+        RHAddRoundedRect(ctx, rect, radius);
+        CGContextStrokePath(ctx);
         CGContextRestoreGState(ctx);
         CGContextSaveGState(ctx);
         CGContextTranslateCTM(ctx, off, 0);
-        [[UIColor colorWithRed:0.2 green:0.9 blue:1 alpha:0.38 * k] setStroke];
-        path.lineWidth = 1.0;
-        [path stroke];
+        [_glassCyan setStroke];
+        CGContextSetLineWidth(ctx, 1.0);
+        CGContextBeginPath(ctx);
+        RHAddRoundedRect(ctx, rect, radius);
+        CGContextStrokePath(ctx);
         CGContextRestoreGState(ctx);
     }
-    // Translucent tinted fill (hue preserved, palette-cached).
-    [[self cachedGlassColor:color] setFill];
-    [path fill];
+    [glassColor setFill];
+    CGContextBeginPath(ctx);
+    RHAddRoundedRect(ctx, rect, radius);
+    CGContextFillPath(ctx);
     CGContextSaveGState(ctx);
-    [path addClip];
+    CGContextBeginPath(ctx);
+    RHAddRoundedRect(ctx, rect, radius);
+    CGContextClip(ctx);
     if (!simple) {
-        // Top specular highlight fading down the upper half.
         CGContextSetAlpha(ctx, 0.55 * k);
         CGContextDrawLinearGradient(ctx, [self glassHighlightGradient],
             CGPointMake(rect.origin.x, rect.origin.y),
             CGPointMake(rect.origin.x, rect.origin.y + rect.size.height * 0.55), 0);
         CGContextSetAlpha(ctx, 1);
-        // Bottom refraction bright edge.
         CGFloat bh = MAX(2.0, rect.size.height * 0.16);
-        [[UIColor colorWithWhite:1 alpha:0.30 * k] setFill];
+        [_glassBottom setFill];
         CGContextFillRect(ctx, CGRectMake(rect.origin.x,
                                           CGRectGetMaxY(rect) - bh,
                                           rect.size.width, bh));
-        // Inner glow: thick soft stroke clipped to the inside.
-        [[UIColor colorWithWhite:1 alpha:0.28 * k] setStroke];
-        path.lineWidth = MAX(2.0, MIN(5.0, rect.size.width * 0.35));
-        [path stroke];
+        [_glassGlow setStroke];
+        CGContextSetLineWidth(ctx, MAX(2.0, MIN(5.0, rect.size.width * 0.35)));
+        CGContextBeginPath(ctx);
+        RHAddRoundedRect(ctx, rect, radius);
+        CGContextStrokePath(ctx);
     } else {
-        // Tiny shapes: a bright top sliver is enough.
         CGFloat th = MAX(1.0, rect.size.height * 0.32);
-        [[UIColor colorWithWhite:1 alpha:0.45 * k] setFill];
+        [_glassTop setFill];
         CGContextFillRect(ctx, CGRectMake(rect.origin.x, rect.origin.y,
                                           rect.size.width, th));
     }
     CGContextRestoreGState(ctx);
-    // Crisp glass edge.
-    [[UIColor colorWithWhite:1 alpha:0.25 + 0.60 * k] setStroke];
-    path.lineWidth = 1.0;
-    [path stroke];
+    [_glassEdge setStroke];
+    CGContextSetLineWidth(ctx, 1.0);
+    CGContextBeginPath(ctx);
+    RHAddRoundedRect(ctx, rect, radius);
+    CGContextStrokePath(ctx);
 }
 // Stroke one segment as a glass tube (line/ring styles).
 - (void)strokeGlassSegmentFrom:(CGPoint)p0 to:(CGPoint)p1
-                         width:(CGFloat)width color:(UIColor *)color {
+                         width:(CGFloat)width glassColor:(UIColor *)glassColor {
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     double k = [self glassK];
     CGContextSetLineCap(ctx, kCGLineCapRound);
     // v1.4.7 perf: dispersion ghosts only when segments are few.
-    if (k > 0.03 && self.levels.count <= 20) {
+    if (k > 0.03 && _levelCount <= 20) {
         CGFloat off = MAX(0.6, width * 0.18) * k;
-        [[UIColor colorWithRed:1 green:0.25 blue:0.35 alpha:0.35 * k] setStroke];
+        [_glassRed setStroke];
         CGContextSetLineWidth(ctx, width);
         CGContextBeginPath(ctx);
         CGContextMoveToPoint(ctx, p0.x - off, p0.y);
         CGContextAddLineToPoint(ctx, p1.x - off, p1.y);
         CGContextStrokePath(ctx);
-        [[UIColor colorWithRed:0.2 green:0.9 blue:1 alpha:0.35 * k] setStroke];
+        [_glassCyan setStroke];
         CGContextBeginPath(ctx);
         CGContextMoveToPoint(ctx, p0.x + off, p0.y);
         CGContextAddLineToPoint(ctx, p1.x + off, p1.y);
         CGContextStrokePath(ctx);
     }
-    [[self cachedGlassColor:color] setStroke];
+    [glassColor setStroke];
     CGContextSetLineWidth(ctx, width);
     CGContextBeginPath(ctx);
     CGContextMoveToPoint(ctx, p0.x, p0.y);
     CGContextAddLineToPoint(ctx, p1.x, p1.y);
     CGContextStrokePath(ctx);
     // White specular core, offset toward the light (up-left).
-    [[UIColor colorWithWhite:1 alpha:0.65 * k] setStroke];
+    [_glassCore setStroke];
     CGContextSetLineWidth(ctx, MAX(1.0, width * 0.34));
     CGContextBeginPath(ctx);
     CGContextMoveToPoint(ctx, p0.x - width * 0.14, p0.y - width * 0.14);
@@ -795,38 +915,33 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 }
 
 - (void)drawRect:(CGRect)rect {
-    NSInteger count = (NSInteger)self.levels.count;
+    NSInteger count = _levelCount;
     if (count == 0) return;
+    [self ensurePalette]; // once per draw; loops index directly
     CGContextRef ctx = UIGraphicsGetCurrentContext();
-    // v1.2.8: simulation always draws fully opaque. The only alpha
-    // in the whole overlay is the container view's, driven by the
-    // user's opacity setting (100% = completely opaque). Dimming
-    // the simulation under the real view (v1.2.6/1.2.7) made every
-    // style look washed out even at 100% opacity.
     CGFloat w = rect.size.width, h = rect.size.height;
-    // v1.4.7 perf: no CGContext shadow here. A context shadow is
-    // re-rendered for every fill/stroke (dozens per frame) and was
-    // the single biggest draw cost; glass edge/highlight and the
-    // adaptive color contrast carry the separation instead.
+    // No context shadow (v1.4.7), no per-bar allocation (v1.5.8).
 
     if (self.style == 1) { // wave (filled)
         UIBezierPath *path = [UIBezierPath bezierPath];
         [path moveToPoint:CGPointMake(0, h)];
+        double prevLevel = [self levelAt:0 count:count];
         for (NSInteger i = 0; i < count; i++) {
             CGFloat x = count > 1 ? w * i / (count - 1) : w / 2;
-            CGFloat y = h - (CGFloat)[self levelAt:i count:count] * h;
+            double lv = [self levelAt:i count:count];
+            CGFloat y = h - (CGFloat)lv * h;
             if (i == 0) [path addLineToPoint:CGPointMake(x, y)];
             else {
                 CGFloat px = w * (i - 1) / (count - 1);
-                CGFloat py = h - (CGFloat)[self levelAt:i - 1 count:count] * h;
+                CGFloat py = h - (CGFloat)prevLevel * h;
                 [path addQuadCurveToPoint:CGPointMake(x, y)
                              controlPoint:CGPointMake((px + x) / 2, py)];
             }
+            prevLevel = lv;
         }
         [path addLineToPoint:CGPointMake(w, h)];
         [path closePath];
         if (self.glass) {
-            // Glass wave: translucent gradient body + specular top edge.
             CGContextSaveGState(ctx);
             CGContextSetAlpha(ctx, 1.0 - 0.42 * [self glassK]);
             [self fillGradientInPath:path rect:rect];
@@ -836,7 +951,7 @@ static UIColor *RHOutlineColor(double bgLuminance) {
             CGContextDrawLinearGradient(ctx, [self glassHighlightGradient],
                 CGPointMake(0, 0), CGPointMake(0, h * 0.6), 0);
             CGContextSetAlpha(ctx, 1);
-            [[UIColor colorWithWhite:1 alpha:0.25 + 0.60 * [self glassK]] setStroke];
+            [_glassEdge setStroke];
             path.lineWidth = 1.0;
             [path stroke];
         } else {
@@ -845,50 +960,57 @@ static UIColor *RHOutlineColor(double bgLuminance) {
         return;
     }
 
-    if (self.style == 4) { // line (stroked polyline, gradient per segment)
+    if (self.style == 4) { // line
         CGContextSetLineCap(ctx, kCGLineCapRound);
         CGContextSetLineJoin(ctx, kCGLineJoinRound);
-        CGContextSetLineWidth(ctx, MAX(2.0, h * 0.045));
+        CGFloat lineW = MAX(2.0, h * 0.045);
+        CGContextSetLineWidth(ctx, lineW);
+        double prevLevel = [self levelAt:0 count:count];
         for (NSInteger i = 1; i < count; i++) {
             CGFloat x0 = w * (i - 1) / (count - 1);
-            CGFloat y0 = h - (CGFloat)[self levelAt:i - 1 count:count] * (h - 4) - 2;
+            CGFloat y0 = h - (CGFloat)prevLevel * (h - 4) - 2;
+            double lv = [self levelAt:i count:count];
             CGFloat x1 = w * i / (count - 1);
-            CGFloat y1 = h - (CGFloat)[self levelAt:i count:count] * (h - 4) - 2;
-            UIColor *segCol = [self colorAtFrac:(double)i / (count - 1)];
+            CGFloat y1 = h - (CGFloat)lv * (h - 4) - 2;
+            double frac = (double)i / (count - 1);
             if (self.glass) {
                 [self strokeGlassSegmentFrom:CGPointMake(x0, y0)
                                           to:CGPointMake(x1, y1)
-                                       width:MAX(2.0, h * 0.045) color:segCol];
+                                       width:lineW
+                                  glassColor:[self glassPaletteColorAtFrac:frac]];
             } else {
-                [segCol setStroke];
+                [[self paletteColorAtFrac:frac] setStroke];
                 CGContextBeginPath(ctx);
                 CGContextMoveToPoint(ctx, x0, y0);
                 CGContextAddLineToPoint(ctx, x1, y1);
                 CGContextStrokePath(ctx);
             }
+            prevLevel = lv;
         }
         return;
     }
 
-    if (self.style == 3) { // ring (radial bars around a circle)
+    if (self.style == 3) { // ring
         CGPoint center = CGPointMake(w / 2, h / 2);
         CGFloat maxR = MIN(w, h) / 2;
         CGFloat baseR = maxR * 0.45;
         CGFloat amp = maxR * 0.52;
+        CGFloat ringW = MAX(2.0, (2 * M_PI * baseR / count) * 0.55);
         CGContextSetLineCap(ctx, kCGLineCapRound);
         for (NSInteger i = 0; i < count; i++) {
             double level = [self levelAt:i count:count];
             CGFloat angle = (CGFloat)(i / (double)count * 2 * M_PI - M_PI_2);
-            CGFloat r1 = baseR;
             CGFloat r2 = baseR + MAX(2.0, (CGFloat)level * amp);
-            UIColor *ringCol = [self colorAtFrac:(double)i / count];
-            CGFloat ringW = MAX(2.0, (2 * M_PI * baseR / count) * 0.55);
-            CGPoint rp0 = CGPointMake(center.x + cos(angle) * r1, center.y + sin(angle) * r1);
-            CGPoint rp1 = CGPointMake(center.x + cos(angle) * r2, center.y + sin(angle) * r2);
+            double frac = (double)i / count;
+            CGPoint rp0 = CGPointMake(center.x + cos(angle) * baseR,
+                                      center.y + sin(angle) * baseR);
+            CGPoint rp1 = CGPointMake(center.x + cos(angle) * r2,
+                                      center.y + sin(angle) * r2);
             if (self.glass) {
-                [self strokeGlassSegmentFrom:rp0 to:rp1 width:ringW color:ringCol];
+                [self strokeGlassSegmentFrom:rp0 to:rp1 width:ringW
+                                  glassColor:[self glassPaletteColorAtFrac:frac]];
             } else {
-                [ringCol setStroke];
+                [[self paletteColorAtFrac:frac] setStroke];
                 CGContextSetLineWidth(ctx, ringW);
                 CGContextBeginPath(ctx);
                 CGContextMoveToPoint(ctx, rp0.x, rp0.y);
@@ -900,82 +1022,98 @@ static UIColor *RHOutlineColor(double bgLuminance) {
     }
 
     CGFloat slot = w / count;
+    BOOL simple = count > 16;
     for (NSInteger i = 0; i < count; i++) {
         BOOL diffusion = (self.style == 7);
         double level = diffusion ? [self diffusionLevelAt:i count:count]
                                  : [self levelAt:i count:count];
         CGFloat cx = slot * i + slot / 2;
-        // Diffusion colors radiate by distance from the center too
-        // (rainbow/gradient spread outward with the ripple).
         double colorFrac = diffusion
             ? fabs((count > 1 ? (double)i / (double)(count - 1) : 0.5) - 0.5) * 2.0
             : (count > 1 ? (double)i / (double)(count - 1) : 0);
-        UIColor *col = [self colorAtFrac:colorFrac];
-        [col setFill];
-        if (diffusion) { // center diffusion: centered capsules, no background track (v1.2.8)
+        if (diffusion || self.style == 6) { // centered capsules
             CGFloat bw = MAX(3.0, slot * 0.58);
             CGFloat fh = MAX(bw, (CGFloat)level * (h - 2));
             CGRect fill = CGRectMake(cx - bw / 2, (h - fh) / 2, bw, fh);
-            UIBezierPath *shape = [UIBezierPath bezierPathWithRoundedRect:fill cornerRadius:bw / 2];
-            if (self.glass) [self drawGlassPath:shape rect:fill color:col simple:count > 16];
-            else { [col setFill]; [shape fill]; }
-        } else if (self.style == 6) { // capsule: centered capsule fill, no background track (v1.3.3)
-            CGFloat bw = MAX(3.0, slot * 0.58);
-            CGFloat fh = MAX(bw, (CGFloat)level * (h - 2));
-            CGRect fill = CGRectMake(cx - bw / 2, (h - fh) / 2, bw, fh);
-            UIBezierPath *shape = [UIBezierPath bezierPathWithRoundedRect:fill cornerRadius:bw / 2];
-            if (self.glass) [self drawGlassPath:shape rect:fill color:col simple:count > 16];
-            else { [col setFill]; [shape fill]; }
+            if (self.glass) {
+                [self drawGlassRect:fill radius:bw / 2
+                         glassColor:[self glassPaletteColorAtFrac:colorFrac]
+                             simple:simple];
+            } else {
+                [[self paletteColorAtFrac:colorFrac] setFill];
+                CGContextBeginPath(ctx);
+                RHAddRoundedRect(ctx, fill, bw / 2);
+                CGContextFillPath(ctx);
+            }
         } else if (self.style == 2) { // dots
             CGFloat r = MAX(1.5, slot * 0.32 * (0.35 + 0.65 * level));
             CGFloat cy = h - (CGFloat)level * (h - r * 2) - r;
             CGRect dot = CGRectMake(cx - r, cy - r, r * 2, r * 2);
-            UIBezierPath *shape = [UIBezierPath bezierPathWithOvalInRect:dot];
-            if (self.glass) [self drawGlassPath:shape rect:dot color:col simple:count > 16];
-            else { [col setFill]; [shape fill]; }
-        } else if (self.style == 5) { // blocks (LED-style pixel segments)
+            if (self.glass) {
+                [self drawGlassRect:dot radius:r
+                         glassColor:[self glassPaletteColorAtFrac:colorFrac]
+                             simple:simple];
+            } else {
+                [[self paletteColorAtFrac:colorFrac] setFill];
+                CGContextFillEllipseInRect(ctx, dot);
+            }
+        } else if (self.style == 5) { // blocks
             NSInteger rows = 10;
             CGFloat bw = MAX(2.0, slot * 0.72);
             CGFloat rowH = h / rows;
             CGFloat bh = MAX(2.0, rowH * 0.68);
             NSInteger lit = MAX(1, (NSInteger)llround(level * rows));
-            // v1.4.7 perf: one batched path per column (fill +
-            // highlight + edge once) instead of per-block passes.
-            UIBezierPath *shape = [UIBezierPath bezierPath];
-            UIBezierPath *tops = self.glass ? [UIBezierPath bezierPath] : nil;
+            CGFloat radius = MIN(3.0, bh / 2);
+            // One batched CG path per column (fill/highlight/edge).
+            if (self.glass) {
+                [[self glassPaletteColorAtFrac:colorFrac] setFill];
+            } else {
+                [[self paletteColorAtFrac:colorFrac] setFill];
+            }
+            CGContextBeginPath(ctx);
             for (NSInteger row = 0; row < lit; row++) {
                 CGFloat y = h - (row + 1) * rowH + (rowH - bh) / 2;
-                CGRect blk = CGRectMake(cx - bw / 2, y, bw, bh);
-                [shape appendPath:[UIBezierPath bezierPathWithRoundedRect:blk
-                                                              cornerRadius:MIN(3.0, bh / 2)]];
-                if (tops) {
-                    CGFloat th = MAX(1.0, bh * 0.32);
-                    [tops appendPath:[UIBezierPath bezierPathWithRect:
-                        CGRectMake(blk.origin.x, blk.origin.y, bw, th)]];
-                }
+                RHAddRoundedRect(ctx, CGRectMake(cx - bw / 2, y, bw, bh), radius);
             }
+            CGContextFillPath(ctx);
             if (self.glass) {
-                [[self cachedGlassColor:col] setFill];
-                [shape fill];
                 CGContextSaveGState(ctx);
-                [shape addClip];
-                [[UIColor colorWithWhite:1 alpha:0.45 * [self glassK]] setFill];
-                [tops fill];
+                CGContextBeginPath(ctx);
+                for (NSInteger row = 0; row < lit; row++) {
+                    CGFloat y = h - (row + 1) * rowH + (rowH - bh) / 2;
+                    RHAddRoundedRect(ctx, CGRectMake(cx - bw / 2, y, bw, bh), radius);
+                }
+                CGContextClip(ctx);
+                [_glassTop setFill];
+                CGFloat th = MAX(1.0, bh * 0.32);
+                for (NSInteger row = 0; row < lit; row++) {
+                    CGFloat y = h - (row + 1) * rowH + (rowH - bh) / 2;
+                    CGContextFillRect(ctx, CGRectMake(cx - bw / 2, y, bw, th));
+                }
                 CGContextRestoreGState(ctx);
-                [[UIColor colorWithWhite:1 alpha:0.25 + 0.60 * [self glassK]] setStroke];
-                shape.lineWidth = 1.0;
-                [shape stroke];
-            } else {
-                [col setFill];
-                [shape fill];
+                [_glassEdge setStroke];
+                CGContextSetLineWidth(ctx, 1.0);
+                CGContextBeginPath(ctx);
+                for (NSInteger row = 0; row < lit; row++) {
+                    CGFloat y = h - (row + 1) * rowH + (rowH - bh) / 2;
+                    RHAddRoundedRect(ctx, CGRectMake(cx - bw / 2, y, bw, bh), radius);
+                }
+                CGContextStrokePath(ctx);
             }
         } else { // bars
             CGFloat bw = MAX(2.0, slot * 0.62);
             CGFloat bh = MAX(2.0, (CGFloat)level * h);
             CGRect bar = CGRectMake(cx - bw / 2, h - bh, bw, bh);
-            UIBezierPath *shape = [UIBezierPath bezierPathWithRoundedRect:bar cornerRadius:bw / 2];
-            if (self.glass) [self drawGlassPath:shape rect:bar color:col simple:count > 16];
-            else { [col setFill]; [shape fill]; }
+            if (self.glass) {
+                [self drawGlassRect:bar radius:bw / 2
+                         glassColor:[self glassPaletteColorAtFrac:colorFrac]
+                             simple:simple];
+            } else {
+                [[self paletteColorAtFrac:colorFrac] setFill];
+                CGContextBeginPath(ctx);
+                RHAddRoundedRect(ctx, bar, bw / 2);
+                CGContextFillPath(ctx);
+            }
         }
     }
 }
@@ -998,7 +1136,8 @@ static UIColor *RHOutlineColor(double bgLuminance) {
 // ---------------------------------------------------------------------------
 
 @interface RHParticleView : UIView
-@property (nonatomic, strong) NSArray<NSNumber *> *levels;
+- (void)setLevelBuffer:(const double *)buf count:(NSInteger)count;
+- (void)invalidateParticles;
 @property (nonatomic, strong) UIColor *primaryColor;
 @property (nonatomic, strong) UIColor *secondaryColor;
 @property (nonatomic) BOOL gradient;
@@ -1042,15 +1181,19 @@ typedef struct {
     NSArray<UIColor *> *_palette;
     UIColor *_palPrimary, *_palSecondary;
     NSInteger _palStamp;
+    double _levelBuf[64];
+    NSInteger _levelCount;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = UIColor.clearColor;
         self.opaque = NO;
         self.userInteractionEnabled = NO;
+        // Soft particles rasterize fine at 2x (v1.5.8): the layer
+        // is large (rhythm + 340pt up), 3x redraw was a heat source.
+        self.contentScaleFactor = MIN(UIScreen.mainScreen.scale, 2.0);
         _primaryColor = UIColor.whiteColor;
         _secondaryColor = UIColor.systemPinkColor;
-        _levels = @[];
         _bgLuminance = -1;
         _particlesEnabled = YES;
         _particlesDensity = 50;
@@ -1061,6 +1204,33 @@ typedef struct {
     return self;
 }
 - (void)clearParticles { _poolCount = 0; _spawnAcc = 0; }
+- (void)setLevelBuffer:(const double *)buf count:(NSInteger)count {
+    count = MIN(MAX(count, 0), 64);
+    _levelCount = count;
+    if (buf && count) memcpy(_levelBuf, buf, sizeof(double) * count);
+}
+// Redraw only the particles' bounding box (+ spawn strip), not
+// the whole tall layer (v1.5.8).
+- (void)invalidateParticles {
+    if (!_poolCount) {
+        [self setNeedsDisplayInRect:CGRectMake(
+            self.rhythmLeft, self.rhythmTop,
+            self.rhythmWidth, self.rhythmHeight)];
+        return;
+    }
+    double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+    for (NSInteger i = 0; i < _poolCount; i++) {
+        double m = _pool[i].size * 3.0 + 28.0;
+        minX = MIN(minX, _pool[i].x - m);
+        minY = MIN(minY, _pool[i].y - m);
+        maxX = MAX(maxX, _pool[i].x + m);
+        maxY = MAX(maxY, _pool[i].y + m);
+    }
+    CGRect dirty = CGRectMake(minX, minY, maxX - minX, maxY - minY);
+    dirty = CGRectUnion(dirty, CGRectMake(self.rhythmLeft, self.rhythmTop,
+                                          self.rhythmWidth, self.rhythmHeight));
+    [self setNeedsDisplayInRect:CGRectIntersection(dirty, self.bounds)];
+}
 - (BOOL)hasParticles { return _poolCount > 0; }
 - (double)levelAt:(NSInteger)i count:(NSInteger)count {
     NSInteger idx = i;
@@ -1069,14 +1239,14 @@ typedef struct {
         idx = i < half ? i : (count - 1 - i);
         idx = (NSInteger)llround((double)idx / MAX(1, half - 1) * (count - 1));
     }
-    idx = MIN(MAX(idx, 0), (NSInteger)self.levels.count - 1);
-    return self.levels.count ? self.levels[idx].doubleValue : 0;
+    idx = MIN(MAX(idx, 0), _levelCount - 1);
+    return _levelCount ? _levelBuf[idx] : 0;
 }
-- (UIColor *)colorAtFrac:(double)frac {
+- (void)ensurePalette {
     NSInteger stamp = (self.rainbow ? 1 : 0) | (self.gradient ? 2 : 0) |
         (self.adaptiveColor ? 4 : 0) |
         ((NSInteger)llround(RHClamp(self.bgLuminance, -1, 1) * 50) << 3) |
-        ((NSInteger)llround(self.huePhase * 90) << 10);
+        ((NSInteger)llround(self.huePhase * 36) << 10);
     if (!_palette || stamp != _palStamp ||
         _palPrimary != self.primaryColor || _palSecondary != self.secondaryColor) {
         _palStamp = stamp;
@@ -1086,6 +1256,8 @@ typedef struct {
         for (int i = 0; i <= 16; i++) [pal addObject:[self computeColorAtFrac:i / 16.0]];
         _palette = pal;
     }
+}
+- (UIColor *)paletteColorAtFrac:(double)frac {
     return _palette[(NSInteger)llround(RHClamp(frac, 0, 1) * 16)];
 }
 - (UIColor *)computeColorAtFrac:(double)frac {
@@ -1138,7 +1310,7 @@ typedef struct {
     return CGPointMake(cx, h - MAX(2.0, (CGFloat)level * h));
 }
 - (void)spawnOneWidth:(CGFloat)w height:(CGFloat)h energy:(double)energy {
-    NSInteger count = (NSInteger)self.levels.count;
+    NSInteger count = _levelCount;
     if (!count) return;
     // Favour loud columns: best of 3 random picks (drum hits shed more).
     NSInteger best = 0; double bestLevel = -1;
@@ -1231,20 +1403,26 @@ typedef struct {
     double speedK = RHClamp(self.particlesSpeed, 50, 200) / 100.0;
     // Spawn while playing (rate scales with density and energy), or
     // at a moderate constant rate in resident mode without music.
-    if (self.playing && self.levels.count) {
+    [self ensurePalette];
+    if (self.playing && _levelCount) {
         double peak = 0, sum = 0;
-        for (NSNumber *n in self.levels) { peak = MAX(peak, n.doubleValue); sum += n.doubleValue; }
-        double energy = RHClamp(0.6 * peak + 0.4 * sum / self.levels.count, 0, 1);
+        for (NSInteger i = 0; i < _levelCount; i++) {
+            peak = MAX(peak, _levelBuf[i]); sum += _levelBuf[i];
+        }
+        double energy = RHClamp(0.6 * peak + 0.4 * sum / _levelCount, 0, 1);
         double rate = self.constantRate
             ? (self.particlesDensity / 100.0) * 26
             : (self.particlesDensity / 100.0) * (12 + energy * 58);
         if (self.particlesStyle == 4) rate *= 0.45; // meteors stay sparse
         if (self.particlesStyle == 5 || self.particlesStyle == 6) rate *= 0.6;
         _spawnAcc += dt * rate;
-        while (_spawnAcc >= 1.0) {
+        NSInteger spawned = 0;
+        while (_spawnAcc >= 1.0 && spawned < 4) { // per-frame cap
             _spawnAcc -= 1.0;
+            spawned++;
             if (_poolCount < RH_MAX_PARTICLES) [self spawnOneWidth:w height:h energy:energy];
         }
+        if (_spawnAcc > 4.0) _spawnAcc = 4.0;
     }
     if (!_poolCount) return;
     CGContextRef ctx = UIGraphicsGetCurrentContext();
@@ -1277,9 +1455,9 @@ typedef struct {
         double alpha = fade * pt->bright;
         if (alpha <= 0.01) continue;
         double size = pt->size;
-        UIColor *col = [self colorAtFrac:pt->frac];
-        if (self.particlesStyle == 1) // snow: white with a hint of rhythm color
-            col = [UIColor colorWithWhite:1 alpha:1];
+        UIColor *col = [self paletteColorAtFrac:pt->frac];
+        if (self.particlesStyle == 1) // snow: white
+            col = UIColor.whiteColor;
         if (self.particlesStyle == 5) { // hearts: pink unless a color is set
             CGFloat r, g, b, a;
             if ([col getRed:&r green:&g blue:&b alpha:&a] && r > 0.9 && g > 0.9 && b > 0.9)
@@ -1290,24 +1468,24 @@ typedef struct {
             // Trail opposite the velocity (sparks short, meteors long).
             double trail = self.particlesStyle == 4 ? 0.16 : 0.045;
             CGContextSetLineCap(ctx, kCGLineCapRound);
-            [[col colorWithAlphaComponent:alpha * 0.55] setStroke];
+            CGContextSetAlpha(ctx, alpha * 0.55); [col setStroke];
             CGContextSetLineWidth(ctx, MAX(1.0, size * 0.8));
             CGContextBeginPath(ctx);
             CGContextMoveToPoint(ctx, x - vx * trail, y - vy * trail);
             CGContextAddLineToPoint(ctx, x, y);
             CGContextStrokePath(ctx);
-            [[col colorWithAlphaComponent:alpha] setFill];
+            CGContextSetAlpha(ctx, alpha); [col setFill];
             CGContextFillEllipseInRect(ctx, CGRectMake(x - size / 2, y - size / 2, size, size));
         } else if (self.particlesStyle == 3) {
             // Bubble: grows while rising, glassy ring + highlight, pops at end.
             double grow = 0.7 + 0.6 * (age / life);
             double r = size * grow;
-            [[col colorWithAlphaComponent:alpha * 0.16] setFill];
+            CGContextSetAlpha(ctx, alpha * 0.16); [col setFill];
             CGContextFillEllipseInRect(ctx, CGRectMake(x - r, y - r, r * 2, r * 2));
-            [[col colorWithAlphaComponent:alpha * 0.85] setStroke];
+            CGContextSetAlpha(ctx, alpha * 0.85); [col setStroke];
             CGContextSetLineWidth(ctx, 1.2);
             CGContextStrokeEllipseInRect(ctx, CGRectMake(x - r, y - r, r * 2, r * 2));
-            [[UIColor colorWithWhite:1 alpha:alpha * 0.9] setFill];
+            CGContextSetAlpha(ctx, alpha * 0.9); [UIColor.whiteColor setFill];
             CGContextFillEllipseInRect(ctx, CGRectMake(x - r * 0.55, y - r * 0.62,
                                                        r * 0.36, r * 0.36));
         } else if (self.particlesStyle == 5) {
@@ -1335,10 +1513,10 @@ typedef struct {
             CGContextRotateCTM(ctx, rot);
             double s = size / 10.0;
             CGContextScaleCTM(ctx, s, s);
-            [[col colorWithAlphaComponent:alpha] setFill];
+            CGContextSetAlpha(ctx, alpha); [col setFill];
             [heartUnit fill];
             if (self.glass) {
-                [[UIColor colorWithWhite:1 alpha:alpha * 0.55] setFill];
+                CGContextSetAlpha(ctx, alpha * 0.55); [UIColor.whiteColor setFill];
                 CGContextFillEllipseInRect(ctx, CGRectMake(-2.6, -3.4, 2.0, 1.4));
             }
         } else if (self.particlesStyle == 6) {
@@ -1368,18 +1546,18 @@ typedef struct {
             CGContextRotateCTM(ctx, rot);
             double ns = size / 7.0;
             CGContextScaleCTM(ctx, ns, ns);
-            [[col colorWithAlphaComponent:alpha] setFill];
+            CGContextSetAlpha(ctx, alpha); [col setFill];
             [noteUnit fill];
         } else {
             // Stardust / snow: glow halo + core (+ glass highlight).
             double r = size / 2;
-            [[col colorWithAlphaComponent:alpha * 0.18] setFill];
+            CGContextSetAlpha(ctx, alpha * 0.18); [col setFill];
             CGContextFillEllipseInRect(ctx, CGRectMake(x - r * 2.6, y - r * 2.6,
                                                        r * 5.2, r * 5.2));
-            [[col colorWithAlphaComponent:alpha] setFill];
+            CGContextSetAlpha(ctx, alpha); [col setFill];
             CGContextFillEllipseInRect(ctx, CGRectMake(x - r, y - r, r * 2, r * 2));
             if (self.glass || self.particlesStyle == 1) {
-                [[UIColor colorWithWhite:1 alpha:alpha * 0.85] setFill];
+                CGContextSetAlpha(ctx, alpha * 0.85); [UIColor.whiteColor setFill];
                 CGContextFillEllipseInRect(ctx, CGRectMake(x - r * 0.45, y - r * 0.55,
                                                            r * 0.7, r * 0.7));
             }
@@ -1518,6 +1696,12 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     UIView *_container; // non-interactive; host switches by state (v1.5.7)
     RHPassthroughWindow *_passthroughWindow; // scope=always + app only
     NSString *_mountDiag; // last diagnostic written to mountStatus
+    NSInteger _lastMountState; // v1.5.8 mount-scan cache
+    NSInteger _lastMountScope;
+    CFTimeInterval _lastMountScan;
+    BOOL _pollInFlight;        // MediaRemote query coalescing
+    CFTimeInterval _lastRealColorPush;
+    double _lastAdaptiveLum;
     BOOL _mounting; // reentrancy guard for -ensureMounted
     __weak UIWindow *_hostWindow;
     CGRect _currentFrame;  // rhythm frame in screen coordinates
@@ -1592,6 +1776,9 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     _provider2 = [RHLevelProvider new];
     _bgLuminance = -1;
     _bgSampleState = -1;
+    _lastMountState = -1;
+    _lastMountScope = -1;
+    _lastAdaptiveLum = -999;
     _springBoardActive = YES;
     _lockStateToken = -1;
     notify_register_check("com.apple.springboard.lockstate", &_lockStateToken);
@@ -1616,16 +1803,16 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
                name:UIApplicationDidBecomeActiveNotification object:nil];
 
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-    _link.preferredFramesPerSecond = 60;
+    _link.preferredFramesPerSecond = 30; // v1.5.8 cap (was 60)
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 
-    _pollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self
+    _pollTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 target:self
                                                 selector:@selector(pollNowPlaying)
                                                 userInfo:nil repeats:YES];
     // Always-on re-evaluation so a missed hook event can never leave
     // the overlay stuck shown/hidden (the display link pauses while
     // hidden, so it cannot serve as the only check).
-    _visibilityTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self
+    _visibilityTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self
                                                       selector:@selector(visibilityTimerFired:)
                                                       userInfo:nil repeats:YES];
     [self installStateHooks];
@@ -1729,7 +1916,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     // Foreground app: hook-tracked value, reconciled by a throttled
     // poll so a missed frontDisplayDidChange: self-heals.
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - _lastFrontPoll > 0.4) {
+    if (now - _lastFrontPoll > 0.8) {
         _lastFrontPoll = now;
         BOOL known = NO;
         NSString *polled = [self polledFrontBundleID:&known];
@@ -1807,6 +1994,13 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     [self updateVisibility];
 }
 
+// v1.5.8 frame-rate cap: smooth 30 playing / 15 resident,
+// eco 20 / 10. One displayLink drives both modules.
+- (NSInteger)desiredFPS {
+    BOOL eco = RHPrefs.shared.frameRateMode == 1;
+    if (_provider.playing) return eco ? 20 : 30;
+    return eco ? 10 : 15;
+}
 - (void)visibilityTimerFired:(NSTimer *)timer {
     [self updateVisibility];
     [self updateIslandAvoidanceAnimated:YES];
@@ -1841,11 +2035,13 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)pollNowPlaying {
-    if (!gMRGetInfo) return;
+    if (!gMRGetInfo || _pollInFlight) return;
+    _pollInFlight = YES;
     __weak typeof(self) weakSelf = self;
     gMRGetInfo(dispatch_get_main_queue(), ^(CFDictionaryRef infoRef) {
         typeof(self) self = weakSelf;
         if (!self) return;
+        self->_pollInFlight = NO;
         NSDictionary *info = (__bridge NSDictionary *)infoRef;
         NSNumber *rate = info[gMRKeyPlaybackRate];
         BOOL wasPlaying = self->_provider.playing;
@@ -2018,6 +2214,21 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     @try {
         RHDisplayState state = [self currentDisplayState];
         NSInteger scope = RHPrefs.shared.displayScope;
+        // v1.5.8: same state/scope and container already in a
+        // window -> skip the window scan (full rescan every 5s
+        // so a replaced host still self-heals). Mount choice
+        // itself is unchanged.
+        CFTimeInterval mountNow = CACurrentMediaTime();
+        if ((NSInteger)state == _lastMountState &&
+            scope == _lastMountScope &&
+            _container.superview && _container.window &&
+            mountNow - _lastMountScan < 5.0) {
+            _mounting = NO;
+            return;
+        }
+        _lastMountState = (NSInteger)state;
+        _lastMountScope = scope;
+        _lastMountScan = mountNow;
         BOOL wantPassthrough =
             (scope == 2 && state == RHDisplayStateApp);
         UIWindow *main = [self mainHostWindow];
@@ -2402,12 +2613,21 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 - (NSUInteger)mshfLayerHash:(CALayer *)layer depth:(NSInteger)depth {
     if (!layer || depth > 4) return 0;
     CALayer *p = layer.presentationLayer ?: layer;
-    NSUInteger h = NSStringFromCGRect(p.frame).hash;
-    h = h * 31 + NSStringFromCGRect(p.bounds).hash;
+    NSUInteger h = (NSUInteger)(p.frame.origin.x * 4) * 31 +
+                   (NSUInteger)(p.frame.origin.y * 4);
+    h = h * 31 + (NSUInteger)(p.frame.size.width * 4);
+    h = h * 31 + (NSUInteger)(p.frame.size.height * 4);
+    h = h * 31 + (NSUInteger)(p.bounds.size.width * 4);
+    h = h * 31 + (NSUInteger)(p.bounds.size.height * 4);
     h = h * 31 + (NSUInteger)(p.opacity * 1000);
     if ([p isKindOfClass:[CAShapeLayer class]]) {
         CGPathRef path = ((CAShapeLayer *)p).path;
-        if (path) h = h * 31 + NSStringFromCGRect(CGPathGetBoundingBox(path)).hash;
+        if (path) {
+            CGRect bb = CGPathGetBoundingBox(path);
+            h = h * 31 + (NSUInteger)(bb.size.width * 4);
+            h = h * 31 + (NSUInteger)(bb.size.height * 4);
+            h = h * 31 + (NSUInteger)(bb.origin.y * 4);
+        }
     }
     for (CALayer *sub in layer.sublayers) {
         h = h * 31 + [self mshfLayerHash:sub depth:depth + 1];
@@ -2420,7 +2640,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     NSUInteger hash = 0;
     @try { hash = [self mshfLayerHash:_mshfView.layer depth:0]; }
     @catch (__unused NSException *e) { return; }
-    [self pushRealColor]; // keep color fresh (artwork/settings change)
+    if (now - _lastRealColorPush > 4.0) { // throttled (v1.5.8)
+        _lastRealColorPush = now;
+        [self pushRealColor];
+    }
     if (hash != _mshfHash) {
         _mshfHash = hash;
         _mshfStaticSince = now;
@@ -2548,7 +2771,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                       fabs(frame.size.width - _bgSampleFrame.size.width) > 8 ||
                       fabs(frame.size.height - _bgSampleFrame.size.height) > 8;
     if (_bgLuminance >= 0 && !frameMoved &&
-        state == (RHDisplayState)_bgSampleState && now - _bgSampleTime < 8.0) {
+        state == (RHDisplayState)_bgSampleState && now - _bgSampleTime < 20.0) {
         return _bgLuminance;
     }
     _bgSampleTime = now;
@@ -2619,14 +2842,17 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _particleView2.adaptiveColor = p.adaptiveColor;
     _particleView2.bgLuminance = lum;
     if (_mshfView) {
-        // v1.3.5: no layer shadow on the real view — a black/white
-        // halo around its wide bars read as grey columns.
         CALayer *layer = _mshfView.layer;
-        layer.shadowOpacity = 0;
-        layer.shadowRadius = 0;
+        if (layer.shadowOpacity != 0) layer.shadowOpacity = 0;
+        if (layer.shadowRadius != 0) layer.shadowRadius = 0;
         layer.masksToBounds = NO;
     }
-    [_view setNeedsDisplay];
+    // v1.5.8: no forced redraw every timer tick; only when the
+    // sampled luminance actually moved and the view is visible.
+    if (!_view.hidden && fabs(lum - _lastAdaptiveLum) > 0.01) {
+        _lastAdaptiveLum = lum;
+        [_view setNeedsDisplay];
+    }
 }
 
 
@@ -2769,7 +2995,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (CGRect)dynamicIslandRectCached {
     CFTimeInterval now = CACurrentMediaTime();
-    if (_cachedIslandTime > 0 && now - _cachedIslandTime < 0.15)
+    if (_cachedIslandTime > 0 && now - _cachedIslandTime < 0.5)
         return _cachedIslandRect;
     _cachedIslandRect = [self dynamicIslandRect];
     _cachedIslandTime = now;
@@ -3118,9 +3344,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view2.hidden = !rhythm2Show;
     _particleView2.hidden = !particle2Show;
     _link.paused = !(rhythmShow || particleShow || rhythm2Show || particle2Show);
-    // v1.4.7 perf: 60 fps only while music plays; resident/paused
-    // ambient animation runs at 30 fps (half the draw cost).
-    NSInteger fps = _provider.playing ? 60 : 30;
+    NSInteger fps = [self desiredFPS];
     if (_link.preferredFramesPerSecond != fps)
         _link.preferredFramesPerSecond = fps;
     [self updateRealAudioPlayback];
@@ -3135,71 +3359,64 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)tick:(CADisplayLink *)link {
     RHPrefs *p = RHPrefs.shared;
-    // v1.4.7 perf: frame rate follows playback (60 playing,
-    // 30 resident/paused); hidden state pauses the link entirely
-    // in updateVisibility.
-    NSInteger fps = _provider.playing ? 60 : 30;
+    NSInteger fps = [self desiredFPS];
     if (link.preferredFramesPerSecond != fps)
         link.preferredFramesPerSecond = fps;
-    // Simulation keeps animating underneath the real-audio view, so
-    // a blank real view can never freeze the overlay.
-    _view.levels = [_provider levelsForCount:p.bars time:link.timestamp
-                                 sensitivity:p.sensitivity];
-    if (!_provider.playing && (p.showWhenPaused || p.particlesAlways)) {
-        // Reuse the provider's array shape: overwrite in place.
-        NSMutableArray *wave = [NSMutableArray arrayWithCapacity:p.bars];
-        for (NSInteger i = 0; i < p.bars; i++) {
-            double v = 0.10 + 0.06 * sin(link.timestamp * 2.0 + i * 0.55);
-            [wave addObject:@(v)];
-        }
-        _view.levels = wave;
-    }
     _view.huePhase = fmod(link.timestamp * 0.05, 1.0);
-    // Colors cached: rebuilt only when the color setting or the
-    // artwork color actually changes (stable pointers also keep
-    // the views' palette caches valid).
-    if (!_cachedPrimary || ![p.color isEqualToString:_cachedColorName] ||
-        _cachedArtwork != _artworkColor ||
-        _cachedRGB[0] != p.colorR || _cachedRGB[1] != p.colorG ||
-        _cachedRGB[2] != p.colorB || _cachedRGB[3] != p.color2R ||
-        _cachedRGB[4] != p.color2G || _cachedRGB[5] != p.color2B) {
-        _cachedColorName = p.color;
-        _cachedRGB[0] = p.colorR; _cachedRGB[1] = p.colorG;
-        _cachedRGB[2] = p.colorB; _cachedRGB[3] = p.color2R;
-        _cachedRGB[4] = p.color2G; _cachedRGB[5] = p.color2B;
-        _cachedArtwork = _artworkColor;
-        _cachedPrimary = [self resolvedColor];
-        _cachedSecondary = [UIColor colorWithRed:p.color2R / 255.0
-                                           green:p.color2G / 255.0
-                                            blue:p.color2B / 255.0 alpha:1];
-        _view.primaryColor = _cachedPrimary;
-        _view.secondaryColor = _cachedSecondary;
-        _particleView.primaryColor = _cachedPrimary;
-        _particleView.secondaryColor = _cachedSecondary;
+    // Module 1: skip all level/color work when both its views
+    // are hidden (e.g. only module 2 showing).
+    if (!_view.hidden || !_particleView.hidden) {
+        const double *buf = [_provider levelsBufferForCount:p.bars
+                                                       time:link.timestamp
+                                                sensitivity:p.sensitivity];
+        double wave[64];
+        if (!_provider.playing && (p.showWhenPaused || p.particlesAlways)) {
+            for (NSInteger i = 0; i < p.bars; i++)
+                wave[i] = 0.10 + 0.06 * sin(link.timestamp * 2.0 + i * 0.55);
+            buf = wave;
+        }
+        [_view setLevelBuffer:buf count:p.bars];
+        if (!_cachedPrimary || ![p.color isEqualToString:_cachedColorName] ||
+            _cachedArtwork != _artworkColor ||
+            _cachedRGB[0] != p.colorR || _cachedRGB[1] != p.colorG ||
+            _cachedRGB[2] != p.colorB || _cachedRGB[3] != p.color2R ||
+            _cachedRGB[4] != p.color2G || _cachedRGB[5] != p.color2B) {
+            _cachedColorName = p.color;
+            _cachedRGB[0] = p.colorR; _cachedRGB[1] = p.colorG;
+            _cachedRGB[2] = p.colorB; _cachedRGB[3] = p.color2R;
+            _cachedRGB[4] = p.color2G; _cachedRGB[5] = p.color2B;
+            _cachedArtwork = _artworkColor;
+            _cachedPrimary = [self resolvedColor];
+            _cachedSecondary = [UIColor colorWithRed:p.color2R / 255.0
+                                               green:p.color2G / 255.0
+                                                blue:p.color2B / 255.0 alpha:1];
+            _view.primaryColor = _cachedPrimary;
+            _view.secondaryColor = _cachedSecondary;
+            _particleView.primaryColor = _cachedPrimary;
+            _particleView.secondaryColor = _cachedSecondary;
+        }
+        if (!_view.hidden) [_view setNeedsDisplay];
+        [_particleView setLevelBuffer:buf count:p.bars];
+        _particleView.huePhase = _view.huePhase;
+        _particleView.playing = _provider.playing || p.particlesAlways;
+        _particleView.constantRate = !_provider.playing && p.particlesAlways;
+        if (!_particleView.hidden &&
+            (_particleView.playing || [_particleView hasParticles]))
+            [_particleView invalidateParticles];
     }
-    if (!_view.hidden) [_view setNeedsDisplay];
-    _particleView.levels = _view.levels;
-    _particleView.huePhase = _view.huePhase;
-    _particleView.playing = _provider.playing || p.particlesAlways;
-    _particleView.constantRate = !_provider.playing && p.particlesAlways;
-    // Only redraw the particle layer when it can show something.
-    if (!_particleView.hidden &&
-        (_particleView.playing || [_particleView hasParticles]))
-        [_particleView setNeedsDisplay];
-    // Second module (v1.5.0): own level provider so bar counts
-    // and smoothing stay independent.
+    // Second module: own provider, same displayLink.
     if (p.module2Enabled && (!_view2.hidden || !_particleView2.hidden)) {
         _provider2.playing = _provider.playing;
-        _view2.levels = [_provider2 levelsForCount:p.m2Bars time:link.timestamp
-                                       sensitivity:p.sensitivity];
+        const double *buf2 = [_provider2 levelsBufferForCount:p.m2Bars
+                                                         time:link.timestamp
+                                                  sensitivity:p.sensitivity];
+        double wave2[64];
         if (!_provider.playing && (p.showWhenPaused || p.particlesAlways)) {
-            NSMutableArray *wave2 = [NSMutableArray arrayWithCapacity:p.m2Bars];
-            for (NSInteger i = 0; i < p.m2Bars; i++) {
-                double v = 0.10 + 0.06 * sin(link.timestamp * 2.0 + i * 0.55 + 1.3);
-                [wave2 addObject:@(v)];
-            }
-            _view2.levels = wave2;
+            for (NSInteger i = 0; i < p.m2Bars; i++)
+                wave2[i] = 0.10 + 0.06 * sin(link.timestamp * 2.0 + i * 0.55 + 1.3);
+            buf2 = wave2;
         }
+        [_view2 setLevelBuffer:buf2 count:p.m2Bars];
         _view2.huePhase = _view.huePhase;
         if (!_cachedPrimary2 || ![p.m2Color isEqualToString:_cachedColorName2] ||
             _cachedRGB2[0] != p.m2ColorR || _cachedRGB2[1] != p.m2ColorG ||
@@ -3217,21 +3434,23 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             _particleView2.secondaryColor = _cachedSecondary;
         }
         if (!_view2.hidden) [_view2 setNeedsDisplay];
-        _particleView2.levels = _view2.levels;
+        [_particleView2 setLevelBuffer:buf2 count:p.m2Bars];
         _particleView2.huePhase = _view.huePhase;
         _particleView2.playing = _provider.playing || p.particlesAlways;
         _particleView2.constantRate = !_provider.playing && p.particlesAlways;
         if (!_particleView2.hidden &&
             (_particleView2.playing || [_particleView2 hasParticles]))
-            [_particleView2 setNeedsDisplay];
+            [_particleView2 invalidateParticles];
     }
-    if (link.timestamp - _lastIslandCheck > 0.06) {
+    // Island avoidance re-check 4x/s (was ~16x/s); the island
+    // rect itself is cached 0.5s and cleared on playback change.
+    if (link.timestamp - _lastIslandCheck > 0.25) {
         _lastIslandCheck = link.timestamp;
         [self updateIslandAvoidanceAnimated:YES];
         [self updateIslandAvoidance2Animated:YES];
     }
     static CFTimeInterval lastCheck;
-    if (link.timestamp - lastCheck > 0.5) {
+    if (link.timestamp - lastCheck > 1.0) {
         lastCheck = link.timestamp;
         [self updateVisibility];
         [self updateRealAudioPlayback];
