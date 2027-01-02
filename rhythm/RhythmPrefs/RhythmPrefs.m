@@ -268,7 +268,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow switchRow:@"模块2 粒子特效" key:@"m2Particles" default:YES],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.5.4 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.5.5 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
