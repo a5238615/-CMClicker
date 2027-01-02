@@ -187,7 +187,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2, @3, @4, @5, @6, @7] default:@0],
         ]],
         [RHSection section:@"位置"
-                    footer:@"横向/纵向为律动中心在屏幕上的百分比位置；也可以在主屏幕上直接按住律动任意拖动，松手自动保存。律动以外的区域触摸穿透，不影响点图标和翻页。灵动岛避让开启后，律动与灵动岛重叠时会自动横向滑到岛的左侧或右侧，岛收起后回到设定位置（不改变保存的位置）。"
+                    footer:@"横向/纵向为律动中心在屏幕上的百分比位置，用滑杆调整（已取消拖动）。律动和特效完全触摸穿透，不影响点图标、按钮和翻页。灵动岛避让开启后，律动与灵动岛重叠时会自动横向滑到岛的左侧或右侧，岛收起后回到设定位置（不改变保存的位置）。"
                       rows:@[
             [RHRow sliderRow:@"横向位置 %" key:@"posX" min:0 max:100 default:50 integer:NO],
             [RHRow sliderRow:@"纵向位置 %" key:@"posY" min:0 max:100 default:82 integer:NO],
@@ -242,7 +242,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
                       values:@[@0, @1, @2] default:@1],
         ]],
         [RHSection section:@"律动模块 2"
-                    footer:@"第二个独立律动，可与模块 1 同时显示，各自长按中央拖动、各自灵动岛避让。特效种类/密度/大小/速度、玻璃强度、不透明度、镜像、灵敏度、显示范围跟随模块 1。"
+                    footer:@"第二个独立律动，可与模块 1 同时显示，各自用滑杆调位置、各自灵动岛避让，完全触摸穿透。特效种类/密度/大小/速度、玻璃强度、不透明度、镜像、灵敏度、显示范围跟随模块 1。"
                       rows:@[
             [RHRow switchRow:@"启用律动模块 2" key:@"module2Enabled" default:NO],
             [RHRow choiceRow:@"模块2 种类" key:@"m2Style"
@@ -267,7 +267,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow switchRow:@"模块2 粒子特效" key:@"m2Particles" default:YES],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.5.1 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.5.2 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],

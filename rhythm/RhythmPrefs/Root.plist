@@ -74,7 +74,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>横向/纵向为律动中心在屏幕上的百分比位置；也可以在主屏幕上直接按住律动任意拖动，松手自动保存。律动以外的区域触摸穿透，不影响点图标和翻页。</string>
+			<string>横向/纵向为律动中心在屏幕上的百分比位置，用滑杆调整（已取消拖动）。律动和特效完全触摸穿透，不影响点图标、按钮和翻页。</string>
 			<key>label</key>
 			<string>位置</string>
 		</dict>
@@ -684,7 +684,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>第二个独立律动，可与模块 1 同时显示，各自长按中央拖动、各自灵动岛避让。特效种类/密度/大小/速度、玻璃强度、不透明度、镜像、灵敏度、显示范围跟随模块 1。</string>
+			<string>第二个独立律动，可与模块 1 同时显示，各自用滑杆调位置、各自灵动岛避让，完全触摸穿透。特效种类/密度/大小/速度、玻璃强度、不透明度、镜像、灵敏度、显示范围跟随模块 1。</string>
 			<key>label</key>
 			<string>律动模块 2</string>
 		</dict>
@@ -1002,7 +1002,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Rhythm 1.5.1 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
+			<string>Rhythm 1.5.2 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底</string>
 			<key>label</key>
 			<string></string>
 		</dict>

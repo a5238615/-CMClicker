@@ -1,4 +1,7 @@
 // Rhythm — standalone music rhythm (spectrum-style) visualizer overlay.
+// v1.5.2: dragging removed; rhythm + particle windows (both
+// modules) are fully touch-transparent (interaction disabled
+// everywhere, hitTest nil). Position via settings sliders only.
 // v1.5.1: particle window clipped to the screen and rhythmTop /
 // rhythmLeft derived from the actual (clipped) window origin.
 // Previously a rhythm near the top pushed the particle window
@@ -7,9 +10,8 @@
 // effect spawned a whole block below the rhythm. The downward
 // fall-zone extension is gone (all styles trigger upward).
 // v1.5.0: second independent rhythm module (module2Enabled, m2*
-// keys, own position/size/style/color/glass/particles/drag/
-// avoidance); avoidance no longer fights dragging (paused while
-// dragging, dropped visible position becomes the new baseline).
+// keys, own position/size/style/color/glass/particles/
+// avoidance).
 // v1.4.7: every particle style except bubbles now triggers
 // upward from the rhythm tops (stardust/snow/sparks/meteors/
 // hearts/notes rise 2-3x the rhythm height); bubbles unchanged.
@@ -94,7 +96,7 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) double sensitivity;     // 10-200
 @property (nonatomic) BOOL mirror;
 @property (nonatomic) BOOL showWhenPaused;
-@property (nonatomic) BOOL draggable; // legacy key, kept for compat; dragging is always on (v1.0.4)
+@property (nonatomic) BOOL draggable; // legacy key, kept for compat; dragging removed in v1.5.2
 @property (nonatomic) NSInteger displayScope; // 0 home only, 1 home+lock, 2 always
 @property (nonatomic) BOOL realAudio; // use libmitsuha6 real audio when available
 @property (nonatomic) BOOL adaptiveColor; // keep color contrasting with background
@@ -118,8 +120,6 @@ static NSString *const kRHReloadNotification = @"com.suifeng.rhythm/ReloadPrefs"
 @property (nonatomic) BOOL m2Particles;
 + (instancetype)shared;
 - (void)reload;
-- (void)writePosX:(double)x posY:(double)y;
-- (void)writeM2PosX:(double)x posY:(double)y;
 @end
 
 static id RHCopyPref(NSString *key) {
@@ -192,24 +192,6 @@ static double RHClamp(double v, double lo, double hi) { return MIN(MAX(v, lo), h
     _m2ColorB = RHClamp(RHDoublePref(@"m2ColorB", 149), 0, 255);
     _m2Glass = RHBoolPref(@"m2Glass", YES);
     _m2Particles = RHBoolPref(@"m2Particles", YES);
-}
-- (void)writePosX:(double)x posY:(double)y {
-    _posX = RHClamp(x, 0, 100);
-    _posY = RHClamp(y, 0, 100);
-    CFPreferencesSetAppValue(CFSTR("posX"), (__bridge CFNumberRef)@(_posX),
-                             (__bridge CFStringRef)kRHPrefsDomain);
-    CFPreferencesSetAppValue(CFSTR("posY"), (__bridge CFNumberRef)@(_posY),
-                             (__bridge CFStringRef)kRHPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
-}
-- (void)writeM2PosX:(double)x posY:(double)y {
-    _m2PosX = RHClamp(x, 0, 100);
-    _m2PosY = RHClamp(y, 0, 100);
-    CFPreferencesSetAppValue(CFSTR("m2PosX"), (__bridge CFNumberRef)@(_m2PosX),
-                             (__bridge CFStringRef)kRHPrefsDomain);
-    CFPreferencesSetAppValue(CFSTR("m2PosY"), (__bridge CFNumberRef)@(_m2PosY),
-                             (__bridge CFStringRef)kRHPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kRHPrefsDomain);
 }
 @end
 
@@ -1388,44 +1370,26 @@ typedef struct {
 @end
 
 // ---------------------------------------------------------------------------
-// Overlay window with touch passthrough: only touches that land on the
-// rhythm view itself are captured (for direct dragging on the home
-// screen); everything else returns nil from hitTest so icons, paging
-// swipes etc. reach SpringBoard underneath. (v1.0.4: previously the
-// full-screen window swallowed every touch while dragging was enabled,
-// leaving the home screen unusable.)
+// Overlay window, fully touch-transparent (v1.5.2): dragging was
+// removed at the user's request so the rhythm and its effects can
+// never block taps/swipes behind them. Interaction is disabled on
+// the window, its root view controller and every subview; hitTest
+// returns nil and pointInside NO as a second line of defence.
+// Position is adjusted with the settings sliders only.
 // ---------------------------------------------------------------------------
 
 @interface RHWindow : UIWindow
-@property (nonatomic, weak) UIView *rhythmView;
-@property (nonatomic) BOOL dragEnabled;
 @end
 
 @implementation RHWindow
-// v1.4.8: the window itself is now only as large as the rhythm
-// (+14pt grab margin) and the particle layer lives in its own
-// interaction-disabled window, so touches outside the rhythm never
-// reach this window at all. hitTest/pointInside stay as a second
-// line of defence: claim only the rhythm, pass everything else.
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    if (!self.dragEnabled || self.hidden || !self.rhythmView ||
-        self.rhythmView.hidden || self.rhythmView.alpha < 0.01) {
-        return NO;
-    }
-    // v1.4.9: only a narrow central drag handle claims touches.
-    // Taps and swipes anywhere else on the rhythm body pass
-    // straight through to the icons/buttons behind it; dragging
-    // is long-press-then-move on the handle (see setupWindow).
-    CGFloat handleW = MIN(CGRectGetWidth(self.bounds), 72.0);
-    CGRect handle = CGRectMake((CGRectGetWidth(self.bounds) - handleW) / 2,
-                               0, handleW, CGRectGetHeight(self.bounds));
-    return CGRectContainsPoint(handle, point);
+    return NO;
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (![self pointInside:point withEvent:event]) return nil;
-    return self.rhythmView;
+    return nil;
 }
 @end
+
 
 // ---------------------------------------------------------------------------
 // Overlay controller
@@ -1437,7 +1401,7 @@ typedef NS_ENUM(NSInteger, RHDisplayState) {
     RHDisplayStateApp,  // another app in the foreground
 };
 
-@interface RHController : NSObject <UIGestureRecognizerDelegate>
+@interface RHController : NSObject
 + (instancetype)shared;
 - (void)start;
 - (void)applyPrefs;
@@ -1555,8 +1519,6 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     CGFloat _islandTargetX;     // last animated avoidance target
     BOOL _islandAvoiding;       // hysteresis state
     NSInteger _islandSide;      // sticky side while avoiding: -1 left, +1 right, 0 none
-    BOOL _dragging;
-    BOOL _dragArmed; // long press recognised; pan may move the rhythm
     CFTimeInterval _lastIslandCheck;
     CGRect _cachedIslandRect;
     CFTimeInterval _cachedIslandTime;
@@ -1565,7 +1527,7 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     NSString *_cachedColorName;
     double _cachedRGB[6];
     UIColor *_cachedArtwork;
-    // Second module (v1.5.0): own windows/views/avoidance/drag.
+    // Second module (v1.5.0): own windows/views/avoidance.
     RHWindow *_window2;
     UIWindow *_particleWindow2;
     RHView *_view2;
@@ -1575,7 +1537,6 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     CGFloat _islandOffsetX2, _islandTargetX2;
     BOOL _islandAvoiding2;
     NSInteger _islandSide2;
-    BOOL _dragging2, _dragArmed2;
     UIColor *_cachedPrimary2;
     NSString *_cachedColorName2;
     double _cachedRGB2[3];
@@ -1888,12 +1849,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
         if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
     }
-    // v1.4.8 touch passthrough: particles get their own window with
-    // interaction fully disabled, so the large particle area can
-    // never swallow home-screen/App touches. The rhythm window is
-    // shrunk to the rhythm frame + 14pt grab margin (set in
-    // setRhythmScreenFrame:), so buttons behind/around it stay
-    // tappable; only the rhythm itself claims touches for dragging.
+    // v1.5.2 full touch passthrough: all four windows (rhythm +
+    // particles, both modules) have interaction fully disabled, so
+    // no tap or swipe anywhere on the rhythm/effects is ever
+    // swallowed. Dragging was removed; sliders set the position.
     _particleWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene]
                             : [[UIWindow alloc] initWithFrame:screen];
     _particleWindow.frame = screen;
@@ -1913,33 +1872,17 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _window.frame = CGRectZero;
     _window.windowLevel = UIWindowLevelStatusBar + 9000;
     _window.backgroundColor = UIColor.clearColor;
-    _window.userInteractionEnabled = YES;
-    _window.dragEnabled = YES;
+    _window.userInteractionEnabled = NO;
     UIViewController *vc = [UIViewController new];
     vc.view.backgroundColor = UIColor.clearColor;
-    vc.view.userInteractionEnabled = NO; // only _view claims touches
+    vc.view.userInteractionEnabled = NO;
     _window.rootViewController = vc;
     _view = [[RHView alloc] initWithFrame:CGRectZero];
-    _view.userInteractionEnabled = YES;
+    _view.userInteractionEnabled = NO;
     [vc.view addSubview:_view];
-    _window.rhythmView = _view;
 
-    // v1.4.9: drag = long-press (0.22s) then move, on the central
-    // handle only. A plain tap or swipe never moves the rhythm
-    // and, outside the handle, never even reaches this window.
-    UILongPressGestureRecognizer *press =
-        [[UILongPressGestureRecognizer alloc] initWithTarget:self
-                                                      action:@selector(handleLongPress:)];
-    press.minimumPressDuration = 0.22;
-    press.allowableMovement = 14;
-    press.delegate = self;
-    [_view addGestureRecognizer:press];
-    UIPanGestureRecognizer *pan =
-        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-    pan.delegate = self;
-    [_view addGestureRecognizer:pan];
 
-    // Second module windows (v1.5.0), same touch rules.
+    // Second module windows (v1.5.0), same fully-transparent touch rules.
     _particleWindow2 = scene ? [[UIWindow alloc] initWithWindowScene:scene]
                              : [[UIWindow alloc] initWithFrame:screen];
     _particleWindow2.frame = screen;
@@ -1959,27 +1902,14 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _window2.frame = CGRectZero;
     _window2.windowLevel = UIWindowLevelStatusBar + 8999;
     _window2.backgroundColor = UIColor.clearColor;
-    _window2.userInteractionEnabled = YES;
-    _window2.dragEnabled = NO;
+    _window2.userInteractionEnabled = NO;
     UIViewController *vc2 = [UIViewController new];
     vc2.view.backgroundColor = UIColor.clearColor;
     vc2.view.userInteractionEnabled = NO;
     _window2.rootViewController = vc2;
     _view2 = [[RHView alloc] initWithFrame:CGRectZero];
-    _view2.userInteractionEnabled = YES;
+    _view2.userInteractionEnabled = NO;
     [vc2.view addSubview:_view2];
-    _window2.rhythmView = _view2;
-    UILongPressGestureRecognizer *press2 =
-        [[UILongPressGestureRecognizer alloc] initWithTarget:self
-                                                      action:@selector(handleLongPress:)];
-    press2.minimumPressDuration = 0.22;
-    press2.allowableMovement = 14;
-    press2.delegate = self;
-    [_view2 addGestureRecognizer:press2];
-    UIPanGestureRecognizer *pan2 =
-        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-    pan2.delegate = self;
-    [_view2 addGestureRecognizer:pan2];
 
     _particleWindow.hidden = NO;
     _window.hidden = NO;
@@ -2543,7 +2473,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 // switched off) it returns. A rhythm too wide to fit beside the
 // island docks against the screen edge, as far from the island
 // as the screen allows, never sliding off-screen. The offset is
-// temporary only — saved posX/posY never change, and dragging
+// temporary only — saved posX/posY never change.
 // pauses avoidance (release re-evaluates).
 //
 // Island rect detection: scan SpringBoard's windows for the system
@@ -2777,11 +2707,6 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)updateIslandAvoidanceAnimated:(BOOL)animated {
     if (!_view || CGRectIsEmpty(_baseFrame)) return;
-    // v1.5.0: never fight the user's drag. Previously tick kept
-    // re-running avoidance while dragging, resetting avoiding and
-    // animating the window back to the baseline mid-drag, so after
-    // avoidance had engaged, dragging on the home screen failed.
-    if (_dragging) return;
     CGRect screen = UIScreen.mainScreen.bounds;
     if (!CGSizeEqualToSize(_lastScreenSize, CGSizeZero) &&
         !CGSizeEqualToSize(_lastScreenSize, screen.size)) {
@@ -2822,7 +2747,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 }
 
 - (void)updateIslandAvoidance2Animated:(BOOL)animated {
-    if (!_view2 || CGRectIsEmpty(_baseFrame2) || _dragging2) return;
+    if (!_view2 || CGRectIsEmpty(_baseFrame2)) return;
     if (!RHPrefs.shared.module2Enabled) return;
     CGFloat target = [self avoidanceTargetForBase:_baseFrame2
                                          avoiding:&_islandAvoiding2
@@ -2915,8 +2840,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     CGFloat cy = screen.size.height * (CGFloat)p.posY / 100.0;
     _baseFrame = CGRectMake(cx - w / 2, cy - h / 2, w, h);
     _lastScreenSize = screen.size;
-    if (!_dragging) { _islandAvoiding = NO; _islandSide = 0; }
-    _cachedIslandTime = 0; // settings/drag end: re-detect the island now
+    _islandAvoiding = NO; _islandSide = 0;
+    _cachedIslandTime = 0; // settings changed: re-detect the island now
     [self setRhythmScreenFrame:CGRectOffset(_baseFrame, _islandOffsetX, 0)];
     _view.style = p.style;
     _view.mirror = p.mirror;
@@ -2947,7 +2872,7 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         CGFloat cx2 = screen.size.width * (CGFloat)p.m2PosX / 100.0;
         CGFloat cy2 = screen.size.height * (CGFloat)p.m2PosY / 100.0;
         _baseFrame2 = CGRectMake(cx2 - w2 / 2, cy2 - h2 / 2, w2, h2);
-        if (!_dragging2) { _islandAvoiding2 = NO; _islandSide2 = 0; }
+        _islandAvoiding2 = NO; _islandSide2 = 0;
         [self setRhythmScreenFrame2:CGRectOffset(_baseFrame2, _islandOffsetX2, 0)];
         _view2.style = p.m2Style;
         _view2.mirror = p.mirror;
@@ -2972,12 +2897,12 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         _particleView2.particlesSpeed = p.particlesSpeed;
         if (!p.m2Particles || !p.module2Enabled) [_particleView2 clearParticles];
         [self syncParticleFrame2];
-        _window2.userInteractionEnabled = YES;
+        _window2.userInteractionEnabled = NO;
         _window2.rootViewController.view.userInteractionEnabled = NO;
         _particleWindow2.userInteractionEnabled = NO;
+        _particleWindow2.rootViewController.view.userInteractionEnabled = NO;
         _particleView2.userInteractionEnabled = NO;
-        _view2.userInteractionEnabled = YES;
-        _window2.dragEnabled = p.enabled && p.module2Enabled;
+        _view2.userInteractionEnabled = NO;
     }
     [self probeRealAudio];
     if (!p.realAudio) {
@@ -2992,14 +2917,14 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         _mshfView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self refreshRealAudioVisibility];
     }
-    // Always directly draggable on the home screen (no settings toggle
-    // needed); RHWindow hitTest passes all other touches through.
-    _window.userInteractionEnabled = YES;
+    // v1.5.2: fully touch-transparent in every mode.
+    _window.userInteractionEnabled = NO;
     _window.rootViewController.view.userInteractionEnabled = NO;
     _particleWindow.userInteractionEnabled = NO;
+    _particleWindow.rootViewController.view.userInteractionEnabled = NO;
     _particleView.userInteractionEnabled = NO;
-    _view.userInteractionEnabled = YES;
-    _window.dragEnabled = p.enabled;
+    _view.userInteractionEnabled = NO;
+    if (_mshfView) _mshfView.userInteractionEnabled = NO;
     [self applyAdaptiveAppearance];
     [self updateVisibility];
     [self updateRealAudioPlayback];
@@ -3026,10 +2951,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                          p.particlesAlways);
     _view.hidden = !rhythmShow;
     _particleView.hidden = !particleShow;
-    // v1.4.8: resident-effects-only hides the rhythm window
-    // entirely, so every touch passes through.
+    // Resident-effects-only also hides the rhythm window entirely.
     _window.hidden = !rhythmShow;
-    _window.dragEnabled = rhythmShow;
     _particleWindow.hidden = !particleShow;
     BOOL rhythm2Show = rhythmShow && p.module2Enabled;
     BOOL particle2Show = p.enabled && p.module2Enabled && p.m2Particles &&
@@ -3038,7 +2961,6 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     _view2.hidden = !rhythm2Show;
     _particleView2.hidden = !particle2Show;
     _window2.hidden = !rhythm2Show;
-    _window2.dragEnabled = rhythm2Show;
     _particleWindow2.hidden = !particle2Show;
     _link.paused = !(rhythmShow || particleShow || rhythm2Show || particle2Show);
     // v1.4.7 perf: 60 fps only while music plays; resident/paused
@@ -3162,78 +3084,6 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     }
 }
 
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
-    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    return YES; // long press + pan together make one drag
-}
-
-- (void)finishDragForModule2:(BOOL)m2 {
-    CGRect screen = UIScreen.mainScreen.bounds;
-    // v1.5.0: the dropped VISIBLE position becomes the new
-    // baseline. Subtracting the avoidance offset here (old code)
-    // shifted the baseline back toward the island, so avoidance
-    // then judged the wrong frame and appeared to stop working
-    // after a drag. Reset avoidance state and re-evaluate from
-    // the dropped frame: overlapping the island slides away,
-    // clear of it stays put, repeated drags do not drift.
-    if (m2) {
-        _dragging2 = NO; _dragArmed2 = NO;
-        double x = _window2.center.x / screen.size.width * 100.0;
-        double y = _window2.center.y / screen.size.height * 100.0;
-        _islandOffsetX2 = 0; _islandTargetX2 = 0;
-        _islandAvoiding2 = NO; _islandSide2 = 0;
-        [RHPrefs.shared writeM2PosX:x posY:y];
-    } else {
-        _dragging = NO; _dragArmed = NO;
-        double x = _window.center.x / screen.size.width * 100.0;
-        double y = _window.center.y / screen.size.height * 100.0;
-        _islandOffsetX = 0; _islandTargetX = 0;
-        _islandAvoiding = NO; _islandSide = 0;
-        [RHPrefs.shared writePosX:x posY:y];
-    }
-    _cachedIslandTime = 0;
-    CFNotificationCenterPostNotification(
-        CFNotificationCenterGetDarwinNotifyCenter(),
-        (__bridge CFStringRef)kRHReloadNotification, NULL, NULL, YES);
-    _bgSampleTime = 0;
-    [self applyPrefs];
-}
-
-- (void)handleLongPress:(UILongPressGestureRecognizer *)press {
-    if (!RHPrefs.shared.enabled) return;
-    BOOL m2 = (press.view == _view2);
-    if (m2 && !RHPrefs.shared.module2Enabled) return;
-    if (press.state == UIGestureRecognizerStateBegan) {
-        if (m2) {
-            _dragArmed2 = YES; _dragging2 = YES;
-            [_window2.layer removeAllAnimations];
-        } else {
-            _dragArmed = YES; _dragging = YES;
-            [_window.layer removeAllAnimations];
-        }
-    } else if (press.state == UIGestureRecognizerStateEnded ||
-               press.state == UIGestureRecognizerStateCancelled ||
-               press.state == UIGestureRecognizerStateFailed) {
-        if (m2 ? _dragArmed2 : _dragArmed) [self finishDragForModule2:m2];
-    }
-}
-
-- (void)handlePan:(UIPanGestureRecognizer *)pan {
-    if (!RHPrefs.shared.enabled) return;
-    BOOL m2 = (pan.view == _view2);
-    if (m2 ? !_dragArmed2 : !_dragArmed) return;
-    CGPoint translation = [pan translationInView:nil];
-    if (m2) {
-        _window2.center = CGPointMake(_window2.center.x + translation.x,
-                                      _window2.center.y + translation.y);
-        [self syncParticleFrame2];
-    } else {
-        _window.center = CGPointMake(_window.center.x + translation.x,
-                                     _window.center.y + translation.y);
-        [self syncParticleFrame];
-    }
-    [pan setTranslation:CGPointZero inView:nil];
-}
 @end
 
 // ---------------------------------------------------------------------------
