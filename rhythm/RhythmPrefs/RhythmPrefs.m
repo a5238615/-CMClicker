@@ -233,6 +233,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow switchRow:@"特效常驻（无音乐也显示）" key:@"particlesAlways" default:NO],
             [RHRow switchRow:@"真实音频（需 Mitsuha 6 服务）" key:@"realAudio" default:YES],
             [RHRow statusRow:@"真实音频状态" key:@"realAudioStatus"],
+            [RHRow statusRow:@"挂载诊断" key:@"mountStatus"],
             [RHRow sliderRow:@"不透明度 %" key:@"opacity" min:10 max:100 default:90 integer:NO],
             [RHRow sliderRow:@"灵敏度 %" key:@"sensitivity" min:10 max:200 default:100 integer:NO],
             [RHRow switchRow:@"左右镜像" key:@"mirror" default:YES],
@@ -267,7 +268,7 @@ static NSArray<RHSection *> *RHBuildSections(void) {
             [RHRow switchRow:@"模块2 粒子特效" key:@"m2Particles" default:YES],
         ]],
         [RHSection section:@"操作"
-                    footer:@"Rhythm 1.5.3 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
+                    footer:@"Rhythm 1.5.4 · com.suifeng.rhythm · 真实音频（Mitsuha 6 服务）/模拟兜底"
                       rows:@[
             [RHRow buttonRow:@"注销重启（Respring）" action:@"respring"],
             [RHRow buttonRow:@"恢复默认设置" action:@"resetDefaults"],
