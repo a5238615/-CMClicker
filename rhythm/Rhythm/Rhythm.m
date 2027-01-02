@@ -1362,7 +1362,14 @@ typedef struct {
         self.rhythmView.hidden || self.rhythmView.alpha < 0.01) {
         return NO;
     }
-    return CGRectContainsPoint(self.bounds, point);
+    // v1.4.9: only a narrow central drag handle claims touches.
+    // Taps and swipes anywhere else on the rhythm body pass
+    // straight through to the icons/buttons behind it; dragging
+    // is long-press-then-move on the handle (see setupWindow).
+    CGFloat handleW = MIN(CGRectGetWidth(self.bounds), 72.0);
+    CGRect handle = CGRectMake((CGRectGetWidth(self.bounds) - handleW) / 2,
+                               0, handleW, CGRectGetHeight(self.bounds));
+    return CGRectContainsPoint(handle, point);
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (![self pointInside:point withEvent:event]) return nil;
@@ -1380,7 +1387,7 @@ typedef NS_ENUM(NSInteger, RHDisplayState) {
     RHDisplayStateApp,  // another app in the foreground
 };
 
-@interface RHController : NSObject
+@interface RHController : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
 - (void)start;
 - (void)applyPrefs;
@@ -1499,7 +1506,11 @@ static NSString *RHMRStringConstant(void *handle, const char *name, NSString *fa
     BOOL _islandAvoiding;       // hysteresis state
     NSInteger _islandSide;      // sticky side while avoiding: -1 left, +1 right, 0 none
     BOOL _dragging;
+    BOOL _dragArmed; // long press recognised; pan may move the rhythm
     CFTimeInterval _lastIslandCheck;
+    CGRect _cachedIslandRect;
+    CFTimeInterval _cachedIslandTime;
+    CGSize _lastScreenSize;
     UIColor *_cachedPrimary, *_cachedSecondary; // v1.4.7 perf
     NSString *_cachedColorName;
     double _cachedRGB[6];
@@ -1772,7 +1783,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
         if (!self) return;
         NSDictionary *info = (__bridge NSDictionary *)infoRef;
         NSNumber *rate = info[gMRKeyPlaybackRate];
+        BOOL wasPlaying = self->_provider.playing;
         self->_provider.playing = rate && rate.doubleValue > 0;
+        if (wasPlaying != self->_provider.playing)
+            self->_cachedIslandTime = 0; // island expands/shrinks with playback
         NSString *title = info[gMRKeyTitle];
         NSData *artwork = info[gMRKeyArtworkData];
         if (artwork.length && ![title isEqualToString:self->_artworkTitle]) {
@@ -1845,8 +1859,19 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     [vc.view addSubview:_view];
     _window.rhythmView = _view;
 
+    // v1.4.9: drag = long-press (0.22s) then move, on the central
+    // handle only. A plain tap or swipe never moves the rhythm
+    // and, outside the handle, never even reaches this window.
+    UILongPressGestureRecognizer *press =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                      action:@selector(handleLongPress:)];
+    press.minimumPressDuration = 0.22;
+    press.allowableMovement = 14;
+    press.delegate = self;
+    [_view addGestureRecognizer:press];
     UIPanGestureRecognizer *pan =
         [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    pan.delegate = self;
     [_view addGestureRecognizer:pan];
 
     _particleWindow.hidden = NO;
@@ -1854,11 +1879,11 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
 }
 // Rhythm frame in screen coordinates (window frame minus margin).
 - (CGRect)rhythmScreenFrame {
-    return CGRectInset(_window.frame, 14, 14);
+    return CGRectInset(_window.frame, 8, 8);
 }
 - (void)setRhythmScreenFrame:(CGRect)frame {
-    _window.frame = CGRectInset(frame, -14, -14);
-    _view.frame = CGRectMake(14, 14, frame.size.width, frame.size.height);
+    _window.frame = CGRectInset(frame, -8, -8);
+    _view.frame = CGRectMake(8, 8, frame.size.width, frame.size.height);
     [self syncParticleFrame];
 }
 
@@ -2447,6 +2472,24 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
             [self collectIslandCandidates:win depth:0 into:candidates count:&count];
         }
         if (candidates.count) {
+            // v1.4.9: prefer the widest pill-like candidate (height
+            // 28-64, near the top, roughly centred). Picking the
+            // smallest >=90pt element could latch onto an inner
+            // indicator narrower than the real pill, underestimating
+            // the island and docking the rhythm over its edge.
+            CGRect pill = CGRectNull;
+            for (NSValue *v in candidates) {
+                CGRect r = v.CGRectValue;
+                CGFloat dcx = fabs(CGRectGetMidX(r) - screen.size.width / 2);
+                if (r.size.width >= 110 && r.size.width <= 360 &&
+                    r.size.height >= 28 && r.size.height <= 64 &&
+                    r.origin.y >= -4 && r.origin.y <= 40 &&
+                    dcx <= screen.size.width * 0.18) {
+                    if (CGRectIsNull(pill) || r.size.width > pill.size.width)
+                        pill = r;
+                }
+            }
+            if (!CGRectIsNull(pill)) return CGRectInset(pill, -3, -2);
             // Smallest plausible pill wins over big containers: start
             // from the candidate with the least area, then union in
             // neighbours that overlap it (split-island elements).
@@ -2480,30 +2523,57 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                     uni = CGRectUnion(uni, r);
                 }
             }
-            if (uni.size.height <= 150 && uni.origin.y <= 140) return uni;
+            if (uni.size.height <= 150 && uni.origin.y <= 140)
+                return CGRectInset(uni, -3, -2);
         }
     } @catch (__unused NSException *e) {}
     // Fallback estimate (island devices have a tall top safe area).
     CGFloat safeTop = 0;
-    @try { safeTop = _window.safeAreaInsets.top; } @catch (__unused NSException *e) {}
+    @try {
+        // v1.4.9: the rhythm window is shrunk to the overlay, so
+        // its own safeAreaInsets.top is often 0 away from the top
+        // of the screen and the fallback estimate silently never
+        // fired. Take the largest top inset among all windows.
+        for (UIWindow *win in UIApplication.sharedApplication.windows)
+            safeTop = MAX(safeTop, win.safeAreaInsets.top);
+    } @catch (__unused NSException *e) {}
     if (safeTop < 50) return CGRectNull;
     CGFloat w = _provider.playing ? 196 : 126;
     CGFloat h = _provider.playing ? 50 : 37;
     return CGRectMake((screen.size.width - w) / 2, 11, w, h);
 }
 
+- (CGRect)dynamicIslandRectCached {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (_cachedIslandTime > 0 && now - _cachedIslandTime < 0.15)
+        return _cachedIslandRect;
+    _cachedIslandRect = [self dynamicIslandRect];
+    _cachedIslandTime = now;
+    return _cachedIslandRect;
+}
+
 - (void)updateIslandAvoidanceAnimated:(BOOL)animated {
     if (!_view || CGRectIsEmpty(_baseFrame)) return;
     RHPrefs *p = RHPrefs.shared;
     CGRect screen = UIScreen.mainScreen.bounds;
+    // Rotation / size change: the stored base frame is in the old
+    // screen coordinates; recompute it from posX/posY first.
+    if (!CGSizeEqualToSize(_lastScreenSize, CGSizeZero) &&
+        !CGSizeEqualToSize(_lastScreenSize, screen.size) && !_dragging) {
+        _lastScreenSize = screen.size;
+        _cachedIslandTime = 0;
+        [self applyPrefs];
+        return;
+    }
+    _lastScreenSize = screen.size;
     CGFloat target = 0;
     if (p.islandAvoid && p.enabled && !_dragging) {
         // Only bother when the baseline is anywhere near the island.
         if (_baseFrame.origin.y < 280 || _islandAvoiding) {
-            CGRect island = [self dynamicIslandRect];
+            CGRect island = [self dynamicIslandRectCached];
             if (!CGRectIsNull(island) && !CGRectIsEmpty(island)) {
-                BOOL yOverlap = CGRectGetMaxY(_baseFrame) > CGRectGetMinY(island) + 4 &&
-                                CGRectGetMinY(_baseFrame) < CGRectGetMaxY(island) - 4;
+                BOOL yOverlap = CGRectGetMaxY(_baseFrame) > CGRectGetMinY(island) &&
+                                CGRectGetMinY(_baseFrame) < CGRectGetMaxY(island);
                 // Horizontal intrusion of the baseline into the island.
                 CGFloat overlapW = MIN(CGRectGetMaxX(_baseFrame), CGRectGetMaxX(island)) -
                                    MAX(CGRectGetMinX(_baseFrame), CGRectGetMinX(island));
@@ -2511,8 +2581,8 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                 CGFloat clearance = MAX(CGRectGetMinX(island) - CGRectGetMaxX(_baseFrame),
                                         CGRectGetMinX(_baseFrame) - CGRectGetMaxX(island));
                 if (yOverlap) {
-                    if (!_islandAvoiding && overlapW > 2) _islandAvoiding = YES;
-                    if (_islandAvoiding && clearance >= 6) {
+                    if (!_islandAvoiding && overlapW > 0) _islandAvoiding = YES;
+                    if (_islandAvoiding && clearance >= 2) {
                         _islandAvoiding = NO;
                         _islandSide = 0;
                     }
@@ -2591,7 +2661,10 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
                             options:UIViewAnimationOptionBeginFromCurrentState |
                                     UIViewAnimationOptionAllowUserInteraction
                          animations:^{ [self setRhythmScreenFrame:frame]; }
-                         completion:nil];
+                         completion:^(BOOL finished) {
+                             if (finished && fabs(self->_islandTargetX - target) < 0.5)
+                                 [self setRhythmScreenFrame:frame];
+                         }];
     } else {
         [self setRhythmScreenFrame:frame];
     }
@@ -2621,6 +2694,9 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     CGFloat cx = screen.size.width * (CGFloat)p.posX / 100.0;
     CGFloat cy = screen.size.height * (CGFloat)p.posY / 100.0;
     _baseFrame = CGRectMake(cx - w / 2, cy - h / 2, w, h);
+    _lastScreenSize = screen.size;
+    if (!_dragging) { _islandAvoiding = NO; _islandSide = 0; }
+    _cachedIslandTime = 0; // settings/drag end: re-detect the island now
     [self setRhythmScreenFrame:CGRectOffset(_baseFrame, _islandOffsetX, 0)];
     _view.style = p.style;
     _view.mirror = p.mirror;
@@ -2775,33 +2851,48 @@ static void RHLockStateCallback(CFNotificationCenterRef center, void *observer,
     }
 }
 
-- (void)handlePan:(UIPanGestureRecognizer *)pan {
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES; // long press + pan together make one drag
+}
+
+- (void)finishDrag {
+    _dragging = NO;
+    _dragArmed = NO;
+    CGRect screen = UIScreen.mainScreen.bounds;
+    // Save the baseline position: subtract the temporary
+    // horizontal avoidance offset so repeated drags cannot
+    // drift sideways.
+    double x = (_window.center.x - _islandOffsetX) / screen.size.width * 100.0;
+    double y = _window.center.y / screen.size.height * 100.0;
+    [RHPrefs.shared writePosX:x posY:y];
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFStringRef)kRHReloadNotification, NULL, NULL, YES);
+    _bgSampleTime = 0; // resample background at the new position
+    [self applyPrefs];
+}
+
+- (void)handleLongPress:(UILongPressGestureRecognizer *)press {
     if (!RHPrefs.shared.enabled) return;
-    if (pan.state == UIGestureRecognizerStateBegan) {
+    if (press.state == UIGestureRecognizerStateBegan) {
+        _dragArmed = YES;
         _dragging = YES; // avoidance pauses while dragging
         [_window.layer removeAllAnimations];
+    } else if (press.state == UIGestureRecognizerStateEnded ||
+               press.state == UIGestureRecognizerStateCancelled ||
+               press.state == UIGestureRecognizerStateFailed) {
+        if (_dragArmed) [self finishDrag];
     }
-    CGPoint translation = [pan translationInView:_window.superview ?: _window];
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    if (!RHPrefs.shared.enabled || !_dragArmed) return;
+    CGPoint translation = [pan translationInView:nil];
     _window.center = CGPointMake(_window.center.x + translation.x,
                                  _window.center.y + translation.y);
     [self syncParticleFrame];
-    [pan setTranslation:CGPointZero inView:_window];
-    if (pan.state == UIGestureRecognizerStateEnded ||
-        pan.state == UIGestureRecognizerStateCancelled) {
-        _dragging = NO;
-        CGRect screen = UIScreen.mainScreen.bounds;
-        // Save the baseline position: subtract the temporary
-        // horizontal avoidance offset so repeated drags cannot
-        // drift sideways.
-        double x = (_window.center.x - _islandOffsetX) / screen.size.width * 100.0;
-        double y = _window.center.y / screen.size.height * 100.0;
-        [RHPrefs.shared writePosX:x posY:y];
-        CFNotificationCenterPostNotification(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            (__bridge CFStringRef)kRHReloadNotification, NULL, NULL, YES);
-        _bgSampleTime = 0; // resample background at the new position
-        [self applyPrefs];
-    }
+    [pan setTranslation:CGPointZero inView:nil];
 }
 @end
 
